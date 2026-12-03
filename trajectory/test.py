@@ -755,3 +755,37 @@ class DifferentialThrustTurnTrajectory:
         psi_ref = 0.5 * np.pi + np.pi * yaw_progress
         psi_dot_ref = np.pi * yaw_progress_1 / self.yaw_duration
         return x_ref, v_ref, a_ref, j_ref, float(psi_ref), float(psi_dot_ref)
+
+
+class HoverTrajectory:
+    """固定位置与航向的悬停参考，使用 NED 坐标。"""
+    initial_state_mode = "hover"
+
+    def __init__(self, position=(0, 0, -5), psi=0.0, duration=15.0):
+        self.position = np.array(position, dtype=float)
+        self.psi = float(psi)
+        self.total_duration = float(duration)
+        if (self.position.shape != (3,) or not np.isfinite(self.position).all()
+                or not np.isfinite([psi, duration]).all() or duration <= 0):
+            raise ValueError("无效的悬停参考")
+
+    def sample(self, t):
+        return self.position.copy(), np.zeros(3), np.zeros(3), np.zeros(3), self.psi, 0.0
+
+
+class HoverStepTrajectory(HoverTrajectory):
+    """在指定时刻改变位置给定，阶跃两侧速度给定均为零。"""
+
+    def __init__(self, position=(0, 0, -5), psi=0.0, duration=15.0,
+                 step=(1, 0, 0), step_time=3.0):
+        super().__init__(position, psi, duration)
+        self.step = np.array(step, dtype=float)
+        self.step_time = float(step_time)
+        if self.step.shape != (3,) or not np.isfinite(self.step).all() or not np.isfinite(step_time):
+            raise ValueError("无效的位置阶跃")
+
+    def sample(self, t):
+        position, *rest = super().sample(t)
+        if t >= self.step_time:
+            position += self.step
+        return (position, *rest)

@@ -96,3 +96,33 @@ class TailsitterConfig:
         # 偏航轴 (Yaw - 靠差速推力，响应极快)
         self.k_xi_yaw = 54.88
         self.k_omega_yaw = 9.8
+
+        # 悬停分配下限 (N)、倾角 (deg) 与最小向上力 (N)
+        self.thrust_min_slip = 0.5
+        self.tilt_max_deg = 45.0
+        self.f_z_up_min = 1.5
+        # 位置与角速率观测器带宽 (rad/s)
+        self.adrc_pos_omega_c = np.array([2.5, 3.0, 2.8])
+        self.adrc_pos_omega_o = 5 * self.adrc_pos_omega_c
+        # 内环观测器取 24.75 rad/s，低于电机 (25) 与舵机 (33.3) 的极点频率。
+        self.adrc_att_omega_c = 9.0
+        self.adrc_att_omega_o = 2.75 * self.adrc_att_omega_c
+        self.pid_pos_kp = 4.0
+        self.pid_pos_kd = 4.0
+        self.pid_pos_ki = 1.5
+        self.pid_att_kp = 144.0
+        self.pid_att_kd = 24.0
+        self.pid_att_ki = 120.0
+        self.pid_pos_integral_limit = 20.0  # m s
+        self.pid_att_integral_limit = 0.5  # rad s
+
+        # 仅供被控对象使用；侧向系数吸收密度与面积 (kg/m)
+        self.plant_c_DV = None
+        self.plant_c_Y_side = 0.0
+        self.plant_cp_offset_b = np.zeros(3)  # m
+        self.plant_ang_damping = np.zeros(3)  # N m s/rad
+        self.plant_flap_effectiveness_scale = 1.0
+        self.sensor_pos_noise_std = 0.0  # m
+        self.sensor_vel_noise_std = 0.0  # m/s
+        self.sensor_acc_noise_std = 0.0  # m/s²，NED 系线加速度
+        self.sensor_gyro_noise_std = 0.0  # rad/s

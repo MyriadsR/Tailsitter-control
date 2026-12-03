@@ -185,3 +185,90 @@ class ControlAllocator:
         
 #         # 输出限幅 0~1 (0~100% 油门)
 #         return np.clip(q_out, 0.0, 1.0)
+
+
+class PriorityControlAllocator(ControlAllocator):
+    """先保差动推力，再在舵面可行域内优先保持俯仰力矩。"""
+
+    @staticmethod
+    def _pitch_first(roll, pitch, target, limit):
+        matrix = np.array([roll, pitch])
+        if abs(np.linalg.det(matrix)) > 1e-14:
+            direct = np.linalg.solve(matrix, target)
+            if np.max(np.abs(direct)) <= limit:
+                return direct
+        # 消去俯仰系数较大的变量，另一变量的区间即为可行线段。
+        fixed = int(np.argmax(np.abs(pitch)))
+        free = 1 - fixed
+        if abs(pitch[fixed]) < 1e-12:
+            if np.max(np.abs(roll)) < 1e-12:
+                return np.zeros(2)
+            return PriorityControlAllocator._pitch_first(
+                np.zeros(2), roll, [0, target[0]], limit
+            )
+        capacity = sum(abs(pitch)) * limit
+        offset = np.clip(target[1], -capacity, capacity) / pitch[fixed]
+        slope = -pitch[free] / pitch[fixed]
+        lo, hi = -limit, limit
+        if abs(slope) > 1e-12:
+            a, b = sorted(((-limit - offset) / slope, (limit - offset) / slope))
+            lo, hi = max(lo, a), min(hi, b)
+        gain = roll[free] + roll[fixed] * slope
+        x = (target[0] - roll[fixed] * offset) / gain if abs(gain) > 1e-12 else 0.0
+        delta = np.zeros(2)
+        delta[free] = np.clip(x, lo, hi)
+        delta[fixed] = offset + slope * delta[free]
+        return np.clip(delta, -limit, limit)
+
+    def allocate_controls(self, T_d, m_d, v_b):
+        """将推力 (N)、机体系力矩 (N m) 和地速 (m/s) 映射为转速、舵角、名义力矩和分配状态。"""
+        cfg = self.cfg
+        m_d, v_b = np.asarray(m_d), np.asarray(v_b)
+        if (
+            m_d.shape != (3,)
+            or v_b.shape != (3,)
+            or not np.isfinite([*m_d, *v_b, T_d]).all()
+        ):
+            raise ValueError("分配指令须为有限的推力、三轴力矩与机体速度")
+        fx = self.c_a0 * self.c_at * (1 - cfg.c_DT) - self.s_a0 * self.s_at * (
+            cfg.c_LT - 1
+        )
+        fz = self.s_a0 * self.c_at * (1 - cfg.c_DT) + self.c_a0 * self.s_at * (
+            cfg.c_LT - 1
+        )
+        reaction = cfg.c_mu / cfg.c_T
+        denom = cfg.l_Ty * fx - self.s_aT * reaction
+        lower, upper = cfg.thrust_min_slip, cfg.c_T * cfg.omega_max**2
+        if abs(denom) < 1e-12 or not 0 <= lower < upper:
+            raise ValueError("差动推力分配不可用")
+        diff = np.clip(m_d[2] / denom, lower - upper, upper - lower)
+        total = np.clip(T_d, 2 * lower + abs(diff), 2 * upper - abs(diff))
+        thrust = (total + np.array([diff, -diff])) / 2
+        motor = np.array(
+            [
+                (self.c_aT * reaction - cfg.l_Ty * fz) * diff,
+                cfg.c_mu_T * total,
+                denom * diff,
+            ]
+        )
+        target = m_d - motor
+        vx = self.c_a0 * v_b[0] + self.s_a0 * v_b[2]
+        nu = (
+            -cfg.c_LT_delta * self.c_at * thrust
+            - cfg.c_LV_delta * max(1e-3, np.linalg.norm(v_b)) * vx
+        )
+        roll = cfg.l_dy * self.c_a0 * nu * np.array([-1, 1])
+        pitch = cfg.l_dx * nu
+        delta = self._pitch_first(roll, pitch, target[:2], cfg.delta_max)
+        yaw = cfg.l_dy * self.s_a0 * np.diff(nu * delta)[0]
+        moment = motor + np.array([roll @ delta, pitch @ delta, yaw])
+        info = dict(
+            T_act=thrust,
+            T_d_act=total,
+            m_delta_d=target,
+            motor_saturated=bool(
+                min(thrust) <= lower + 1e-10 or max(thrust) >= upper - 1e-10
+            ),
+            flap_saturated=bool(max(abs(delta)) >= cfg.delta_max - 1e-10),
+        )
+        return np.sqrt(thrust / cfg.c_T), delta, moment, info
