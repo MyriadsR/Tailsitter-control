@@ -16,8 +16,8 @@ from environment.wind import OneCosineGustWind
 from main_sim import main
 
 COMPARISON_WINDS = (*WIND_NAMES[1:], "gust_span", "composite_noisy")
-POSITION_RATIOS = (3.0, 4.0, 5.0)
-ATTITUDE_RATIOS = (2.0, 2.4, 2.75)
+POSITION_RATIOS = (4.5, 5.25, 6.0)
+ATTITUDE_RATIOS = (2.4, 2.55, 2.75)
 
 OUTPUT = Path(__file__).resolve().parent / "results" / "HoverWindADRC"
 

@@ -101,9 +101,11 @@ class TailsitterConfig:
         self.thrust_min_slip = 0.5
         self.tilt_max_deg = 45.0
         self.f_z_up_min = 1.5
-        # 位置与角速率观测器带宽 (rad/s)
-        self.adrc_pos_omega_c = np.array([2.5, 3.0, 2.8])
-        self.adrc_pos_omega_o = 5 * self.adrc_pos_omega_c
+        # 外环默认使用二阶速度观测器，设为 3 可对比三阶位置观测器。
+        self.adrc_pos_leso_order = 2
+        # NED 三轴带宽 (rad/s)；速度观测器兼顾阵风跟踪与噪声下的舵速。
+        self.adrc_pos_omega_c = np.array([2.3, 2.8, 2.5])
+        self.adrc_pos_omega_o = 6 * self.adrc_pos_omega_c
         # 内环观测器取 24.75 rad/s，低于电机 (25) 与舵机 (33.3) 的极点频率。
         self.adrc_att_omega_c = 9.0
         self.adrc_att_omega_o = 2.75 * self.adrc_att_omega_c

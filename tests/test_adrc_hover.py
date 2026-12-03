@@ -207,8 +207,9 @@ class ObserverAndWindTests(unittest.TestCase):
             )
 
     def test_stationary_observers(self):
-        """验证定常输入下的扰动估计平衡点。"""
+        """验证三阶位置观测器与内环在定常输入下的扰动估计平衡点。"""
         cfg = TailsitterConfig()
+        cfg.adrc_pos_leso_order = 3
         cfg.adrc_att_omega_o = [22.0, 25.0, 27.0]
         ctrl = CascadedADRCController(cfg)
         zero = np.zeros(3)
@@ -221,6 +222,83 @@ class ObserverAndWindTests(unittest.TestCase):
         np.testing.assert_allclose(ctrl.translation[:2], 0.0, atol=1e-7)
         np.testing.assert_allclose(ctrl.translation[2], -ctrl.u_act, atol=1e-7)
         np.testing.assert_allclose(ctrl.rotation[1], -ctrl.m_act, atol=1e-7)
+
+    def test_invalid_position_leso_order(self):
+        """拒绝不支持的外环观测器阶数。"""
+        cfg = TailsitterConfig()
+        for order in (1, 2.5, 4):
+            with self.subTest(order=order):
+                cfg.adrc_pos_leso_order = order
+                with self.assertRaisesRegex(ValueError, "adrc_pos_leso_order"):
+                    CascadedADRCController(cfg)
+
+    def test_velocity_leso_equilibrium(self):
+        """从有偏初值收敛到实测恒速与抵消实际输入的恒定扰动。"""
+        cfg = TailsitterConfig()
+        self.assertEqual(cfg.adrc_pos_leso_order, 2)
+        ctrl = CascadedADRCController(cfg)
+        zero = np.zeros(3)
+        vel = np.array([0.7, -0.4, 1.1])
+        ctrl.u_act = np.array([1.0, -0.5, 1.5])
+        dt = 0.01
+        for i in range(800):
+            pos = i * dt * vel
+            ctrl.position_command(pos, vel, pos, vel, zero, dt)
+        log = ctrl.finish_step(zero, {})
+        np.testing.assert_allclose(log["z_vel"], vel, atol=1e-12, rtol=0)
+        np.testing.assert_allclose(
+            log["d_acc_est"], -ctrl.u_act, atol=1e-12, rtol=0
+        )
+
+    def test_outer_loop_feedback_and_snapshots(self):
+        """检查两种外环的位置来源、反馈律与所有诊断快照的独立性。"""
+        zero = np.zeros(3)
+        pos = np.array([0.4, -0.2, 0.6])
+        vel = np.array([-0.3, 0.1, 0.2])
+        for order in (2, 3):
+            with self.subTest(order=order):
+                cfg = TailsitterConfig()
+                cfg.adrc_pos_leso_order = order
+                ctrl = CascadedADRCController(cfg)
+                ctrl.reset(zero, vel, zero, init_d_acc=pos, init_d_m=vel)
+                u = ctrl.position_command(pos, vel, vel, zero, pos, 0.002)
+                log = ctrl.finish_step(u, {})
+                expected_pos = pos if order == 2 else ctrl.translation[0]
+                np.testing.assert_array_equal(log["z_pos"], expected_pos)
+                if order == 3:
+                    self.assertFalse(np.allclose(log["z_pos"], pos))
+                expected_u = (
+                    ctrl.wc**2 * (vel - expected_pos)
+                    - 2 * ctrl.wc * log["z_vel"] + pos - log["d_acc_est"]
+                )
+                np.testing.assert_allclose(u, expected_u)
+                np.testing.assert_array_equal(log["d_moment_est"], vel)
+                again = ctrl.finish_step(u, {})
+                for key, value in log.items():
+                    self.assertFalse(np.shares_memory(value, pos))
+                    self.assertFalse(np.shares_memory(value, again[key]))
+                    self.assertFalse(np.shares_memory(value, ctrl.translation))
+                    self.assertFalse(np.shares_memory(value, ctrl.rotation))
+
+    def test_step_disturbance_tracking(self):
+        """对同一恒加速度轨迹比较等带宽观测器的阶跃扰动估计误差。"""
+        zero = np.zeros(3)
+        disturbance = np.array([1.0, -0.5, 0.75])
+        dt = 0.002
+        rms_errors = {}
+        for order in (2, 3):
+            cfg = TailsitterConfig()
+            cfg.adrc_pos_leso_order = order
+            ctrl = CascadedADRCController(cfg)
+            errors = []
+            for t in dt * np.arange(500):
+                pos = 0.5 * disturbance * t**2
+                vel = disturbance * t
+                ctrl.position_command(pos, vel, zero, zero, zero, dt)
+                log = ctrl.finish_step(zero, {})
+                errors.append(log["d_acc_est"] - disturbance)
+            rms_errors[order] = np.sqrt(np.mean(np.square(errors), axis=0))
+        np.testing.assert_array_less(rms_errors[2], rms_errors[3])
 
 
 class FlightTests(unittest.TestCase):
