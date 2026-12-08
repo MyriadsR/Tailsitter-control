@@ -9,7 +9,8 @@ Tailsitter-control/
 ├── main_sim.py                    # 闭环仿真入口、执行器动态、INDI 滤波与日志保存
 ├── config.py                      # 质量、惯量、几何、气动、执行器和控制增益
 ├── animate_flight.py              # 位置与姿态的三维动画
-├── vis_vtol.stl                   # 三维动画使用的尾座飞行器模型
+├── models/round8_short_support.vtp # 三维动画默认使用的 OpenVSP 飞机外形
+├── vis_vtol.stl                   # 可通过 --model 选择的旧模型
 ├── setup_vtol_sim_env.sh          # Conda 环境创建/更新脚本
 │
 ├── controller/
@@ -79,8 +80,9 @@ Tailsitter-control/
 - 四元数顺序为 `[qw, qx, qy, qz]`，表示机体系到世界系的旋转。
 - 欧拉角采用 ZXY 顺序 `[psi, phi, theta]`，日志中的单位为度。
 - 电机转速单位为 `rad/s`，日志中的舵面偏角单位为度。
-- 动画默认使用 `vis_vtol.stl` 表示飞行器。模型轴映射为：STL `+x -> b_z`、
-  STL `+y -> -b_y`、STL `+z -> b_x`；`--show-body-axes` 可临时叠加机体轴校验方向。
+- 默认 VTP 模型采用米制机体系，`+x` 朝机头、`+y` 朝右翼、`+z` 朝机腹。
+  旧 STL 的轴映射为 `+x -> b_z`、`+y -> -b_y`、`+z -> b_x`。
+  使用 `--show-body-axes` 可叠加机体轴校验方向。
 
 ZXY 欧拉角在奇异姿态附近可能跳变，它主要用于绘图；控制器内部姿态使用四元数。
 
@@ -235,8 +237,16 @@ python main_sim.py --trajectory knife-edge-transition \
 
 ## 8. 三维飞行动画
 
-动画使用 PyVista/VTK 的 GPU 渲染管线。STL 网格只在场景创建时上传一次，
-播放时仅更新飞行器 Actor 的 4×4 位姿矩阵，不会逐帧重建三角面。
+默认外形由 OpenVSP 模型 `ROUND8_4X_SHORT_SUPPORT_APC7x5E_LEVEL.vsp3` 导出，
+翼展为 0.769 m，包含连续翼身、左右电机舱、半透明双桨盘及上下短支撑。
+模型原点取自源文件注明的力矩参考点 `(0.192585, 0, 0.025) m`。
+动画通过 PyVista/VTK 加载网格，播放时仅更新飞行器位姿。可直接回放项目日志：
+
+```bash
+python animate_flight.py flight_log.npz
+```
+
+![Round8 短支撑飞行器的斜视图与侧视图](models/round8_short_support.png)
 
 在生成对应日志后，可按预设轨迹直接播放：
 

@@ -7,6 +7,7 @@ from collections import defaultdict
 import argparse
 from scipy.spatial.transform import Rotation
 from controller.adrc_ctrl import CascadedADRCController
+from controller.iros2018_adrc_ctrl import IROS2018ADRCController
 from controller.pid_ctrl import CascadedPIDController
 from environment.hover_plant import WindPlant, wind_profile, default_wind_settings, WIND_NAMES
 from trajectory.test import HoverTrajectory, HoverStepTrajectory
@@ -66,6 +67,27 @@ def rk4_step(dynamics_model, state, f_alpha, f_ext, moments, m_ext, R_b_alpha, d
     return next_state
 
 
+def _actuator_gain(nominal, override, dt, name):
+    """根据时间常数 (s) 计算一阶执行器在一个采样周期内的响应系数。"""
+    tau = nominal if override is None else override
+    if not np.isfinite(tau) or tau <= 0:
+        raise ValueError(f"{name} 必须为有限正数")
+    return 1.0 - np.exp(-dt / tau)
+
+
+def _advance_actuators(rotors, flaps, omega_cmd, delta_cmd, gains, dt, cfg):
+    """推进两台电机和两片舵面，施加转速、舵速和舵角限制。"""
+    motor_gain, servo_gain = gains
+    rotors = rotors + motor_gain * (omega_cmd - rotors)
+    delta_step = servo_gain * (delta_cmd - flaps)
+    max_step = cfg.servo_rate_max * dt
+    flaps = flaps + np.clip(delta_step, -max_step, max_step)
+    return (
+        np.clip(rotors, cfg.omega_min, cfg.omega_max),
+        np.clip(flaps, -cfg.delta_max, cfg.delta_max),
+    )
+
+
 def main(
     trajectory_name="segments",
     laps=None,
@@ -82,9 +104,10 @@ def main(
     for key in tuple(vars(cfg)):
         if key.startswith("plant_"):
             delattr(cfg, key)
-    if controller not in ("indi", "adrc", "pid"):
+    if controller not in ("indi", "adrc", "pid", "iros2018"):
         raise ValueError(f"未知控制器 {controller}")
-    cascade = {"adrc": CascadedADRCController, "pid": CascadedPIDController}.get(controller)
+    cascade = {"adrc": CascadedADRCController, "pid": CascadedPIDController,
+               "iros2018": IROS2018ADRCController}.get(controller)
     cascade = cascade(cfg) if cascade else None
     rng = np.random.default_rng(seed)
     noise = np.array([
@@ -95,6 +118,12 @@ def main(
     ])
     if noise.shape != (4,) or not np.isfinite(noise).all() or np.min(noise) < 0:
         raise ValueError("测量噪声标准差无效")
+    att_std = cfg.sensor_att_noise_std
+    cutoff = cfg.sensor_att_noise_cutoff_hz
+    if not np.isfinite(att_std) or att_std < 0:
+        raise ValueError("sensor_att_noise_std 必须为有限非负数")
+    if cutoff is not None and (not np.isfinite(cutoff) or cutoff <= 0):
+        raise ValueError("sensor_att_noise_cutoff_hz 必须为 None 或有限正数")
     
     # 实例化环境
     dyn = UAVDynamics(cfg.mass, cfg.inertia_matrix, cfg.g)
@@ -159,6 +188,24 @@ def main(
     # === 仿真参数 ===
     # 论文实机为 2000 Hz；当前仿真使用 config 中的 500 Hz 以缩短运行时间。
     dt = 1.0 / cfg.control_rate_hz
+    if att_std > 0:
+        att_rng = np.random.default_rng(np.random.SeedSequence([seed, 1]))
+        if cutoff is not None:
+            att_alpha = np.exp(-2.0 * np.pi * cutoff * dt)
+            att_innov = att_std * np.sqrt(max(0.0, 1.0 - att_alpha**2))
+            att_error = att_std * att_rng.normal(size=3)
+    plant_gains = (
+        _actuator_gain(cfg.motor_time_constant, settings.plant_motor_time_constant,
+                       dt, "plant_motor_time_constant"),
+        _actuator_gain(cfg.servo_time_constant, settings.plant_servo_time_constant,
+                       dt, "plant_servo_time_constant"),
+    )
+    estimate_actuators = controller == "indi" and cfg.indi_use_actuator_model
+    if estimate_actuators:
+        nominal_gains = (
+            _actuator_gain(cfg.motor_time_constant, None, dt, "motor_time_constant"),
+            _actuator_gain(cfg.servo_time_constant, None, dt, "servo_time_constant"),
+        )
     t_end = trajectory.total_duration if duration is None else duration
     if not np.isfinite(t_end) or t_end <= 0:
         raise ValueError("仿真时长须为正")
@@ -282,6 +329,9 @@ def main(
     
     # 初始执行器状态
     delta_flaps = np.full(2, initial_flap_deflection)
+    if estimate_actuators:
+        omega_rotors_est = omega_rotors.copy()
+        delta_flaps_est = delta_flaps.copy()
 
     if initial_state_mode != "ground":
         R_i_to_b_0 = dyn._quat_to_rot_matrix(q_0).T
@@ -352,12 +402,20 @@ def main(
 
     if cascade:
         cascade.reset(pos_0, vel_0, omega_0)
-        if initial_state_mode == "hover":
+        if initial_state_mode == "hover" and controller in ("adrc", "pid"):
             # 从名义静风配平推力得到初始加速度偏置，仅用于消除启动瞬态。
             u_trim = dyn._quat_to_rot_matrix(q_0)[:, 0]*thrust_0*cascade.thrust_factor/cfg.mass + cascade.gravity
             cascade.reset(pos_0, vel_0, omega_0, init_d_acc=-u_trim)
             if controller == "adrc":
                 cascade.u_act = u_trim
+        elif initial_state_mode == "hover" and controller == "iros2018":
+            # 与 ADRC/PID 共享同一静风悬停配平点，避免未配平启动跳变混入抗风对比。
+            u_trim_iros = (
+                dyn._quat_to_rot_matrix(q_0)[:, 0] * thrust_0 / cfg.mass
+                + np.array([0.0, 0.0, cfg.g])
+            )
+            m_trim_iros = np.array([0.0, cfg.c_mu_T * thrust_0, 0.0])
+            cascade.reset(pos_0, vel_0, omega_0, init_d_acc=-u_trim_iros, init_d_m=m_trim_iros)
     omega_lpf = omega_0.copy()
     omega_dot_lpf = np.zeros(3)
     omega_rotors_lpf = omega_rotors.copy()
@@ -381,10 +439,10 @@ def main(
         # 1. 解析当前状态
         pos = state[0:3]
         vel = state[3:6]
-        q_curr = state[6:10].copy()
+        q_true = state[6:10].copy()
         omega_curr = state[10:13].copy()
-        R_i_to_b = dyn._quat_to_rot_matrix(q_curr).T
-        R_b_to_i = R_i_to_b.T
+        R_b_to_i = dyn._quat_to_rot_matrix(q_true)
+        R_i_to_b = R_b_to_i.T
         
         # 2. 从独立轨迹模块读取位置及其导数、偏航角和偏航角速度参考。
         x_ref, v_ref, a_ref, j_ref, psi_ref, psi_dot_ref = trajectory.sample(t)
@@ -392,10 +450,22 @@ def main(
         if noisy:
             measurement_error = noise[:, None] * rng.normal(size=(4, 3))
             pos, vel, omega_curr = np.array([pos, vel, omega_curr]) + measurement_error[:3]
-        v_b = R_i_to_b @ vel
+        if att_std > 0:
+            if cutoff is None:
+                att_error = att_std * att_rng.normal(size=3)
+            elif step > 0:
+                att_error = att_alpha * att_error + att_innov * att_rng.normal(size=3)
+            R_b_to_i_meas = R_b_to_i @ Rotation.from_rotvec(att_error).as_matrix()
+            R_i_to_b_meas = R_b_to_i_meas.T
+            q_meas = np.roll(Rotation.from_matrix(R_b_to_i_meas).as_quat(), 1)
+            if np.dot(q_meas, q_true) < 0:
+                q_meas = -q_meas
+        else:
+            q_meas, R_b_to_i_meas, R_i_to_b_meas = q_true, R_b_to_i, R_i_to_b
+        v_b = R_i_to_b_meas @ vel
         diag = {}
         if cascade:
-            omega_cmd, delta_cmd, diag = cascade.step(pos, vel, q_curr, omega_curr,
+            omega_cmd, delta_cmd, diag = cascade.step(pos, vel, q_meas, omega_curr,
                                                        x_ref, v_ref, a_ref, psi_ref, dt)
             q_c = np.roll(Rotation.from_matrix(diag["R_d"]).as_quat(), 1)
             omega_ref = diag["omega_ref"]
@@ -403,15 +473,15 @@ def main(
             info = diag["alloc_info"]
         else:
             # 3. 外环控制 (位置 -> 期望加速度 -> INDI 期望力)
-            a_c = pos_ctrl.compute_acceleration_command(x_ref, v_ref, a_ref, pos, vel, a_lpf_tilde, R_b_to_i)
+            a_c = pos_ctrl.compute_acceleration_command(x_ref, v_ref, a_ref, pos, vel, a_lpf_tilde, R_b_to_i_meas)
             # a_c = a_c + gravity_comp_i  # 加上重力补偿
-            f_c_i = indi_lin.compute_force_command(a_c, a_lpf_tilde, f_alpha_lpf, R_b_to_i, R_alpha_to_b)
+            f_c_i = indi_lin.compute_force_command(a_c, a_lpf_tilde, f_alpha_lpf, R_b_to_i_meas, R_alpha_to_b)
 
             # 4. 微分平坦变换 (受力 -> 姿态与推力)
             # 姿态/推力指令基于 INDI 实际力指令 f_c_i (含反馈, 论文 Eq 46)
             # 论文 Sec. III.A 只在线加速度控制中使用去除瞬态后的舵面分量。
             delta_sum = np.sum(delta_flaps_without_transient)
-            q_c, T_c = att_flat.compute_desired_attitude_and_thrust(f_c_i, vel, delta_sum, psi_ref, q_curr)
+            q_c, T_c = att_flat.compute_desired_attitude_and_thrust(f_c_i, vel, delta_sum, psi_ref, q_meas)
 
             # 平坦前馈角速度 Omega_ref: 严格由"参考轨迹"导出 (论文 Sec III.B), 与含反馈的
             # 指令路径解耦。参考力 f_ref^i = m(a_ref - g*i_z) (Eq 16, 设 f_ext=0), 并用参考力
@@ -424,7 +494,7 @@ def main(
                 v_ref,
                 delta_sum,
                 psi_ref,
-                q_curr,
+                q_meas,
                 return_angles=True,
             )
             omega_ref = att_flat.compute_feedforward_angular_velocity(
@@ -433,7 +503,7 @@ def main(
 
             # 5. 内环控制 (姿态 -> 期望角加速度 -> INDI 期望力矩)
             omega_dot_c = att_pd.compute_angular_acceleration_command(
-                q_curr, q_c, omega_lpf, omega_ref
+                q_meas, q_c, omega_lpf, omega_ref
             )
             m_c = indi_ang.compute_moment_command(omega_dot_c, omega_dot_lpf, m_lpf)
 
@@ -444,15 +514,9 @@ def main(
                         flap_saturated=bool(max(abs(delta_cmd)) >= cfg.delta_max-1e-10))
         # 模拟电机和舵机的不同一阶动态。舵面另施加带载角速率
         # 限制，避免单个仿真步内产生不可实现的大幅跳变。
-        motor_alpha = 1.0 - np.exp(-dt / cfg.motor_time_constant)
-        servo_alpha = 1.0 - np.exp(-dt / cfg.servo_time_constant)
-        omega_rotors += motor_alpha * (omega_cmd - omega_rotors)
-        omega_rotors = np.clip(omega_rotors, cfg.omega_min, cfg.omega_max)
-
-        delta_step = servo_alpha * (delta_cmd - delta_flaps)
-        max_delta_step = cfg.servo_rate_max * dt
-        delta_flaps += np.clip(delta_step, -max_delta_step, max_delta_step)
-        delta_flaps = np.clip(delta_flaps, -cfg.delta_max, cfg.delta_max)
+        omega_rotors, delta_flaps = _advance_actuators(
+            omega_rotors, delta_flaps, omega_cmd, delta_cmd, plant_gains, dt, cfg
+        )
         
         # 7. 物理环境计算真实的受力与力矩
         truth = {}
@@ -470,6 +534,9 @@ def main(
             for key in ("flap_saturated", "motor_saturated"):
                 extra_log[key].append(info[key])
             extra_log["tilt_deg"].append(np.rad2deg(np.arccos(np.clip(-R_b_to_i[2,0], -1, 1))))
+            if controller == "iros2018":
+                for key in ("euler_v", "euler_v_des", "td_y1", "td_y2", "eso_z1", "eso_z2", "eso_z3"):
+                    extra_log[key].append(diag[key])
             if controller == "adrc":
                 for key in ("d_acc_est", "d_moment_est"):
                     extra_log[key].append(diag[key])
@@ -479,6 +546,7 @@ def main(
         true_vel = state[3:6].copy()
         true_omega = state[10:13].copy()
         state = rk4_step(dyn, state, f_alpha_real, f_ext, m_body_real, m_ext, R_alpha_to_b, dt)
+        state_valid = np.isfinite(state).all() and np.linalg.norm(state[:3]) <= 1e4
 
         # 简化地面约束：NED 下 Z>0 代表穿入地面，做硬约束防穿地
         if state[2] > 0.0:
@@ -494,16 +562,26 @@ def main(
         omega_dot_lpf = (omega_lpf - omega_lpf_previous) / dt
 
         if not cascade:
-            # 9. 更新 INDI 传感器滤波状态（论文 Sec. IV、VI.A）
-            # (a) 世界系实际加速度 (= v_dot, 已含重力, 对应论文 a_lpf)。
             measured_acc = a_real_i + measurement_error[3]
-            a_lpf = acceleration_lpf_filter.update(measured_acc)
             if noisy:
                 extra_log["measured_acceleration"].append(measured_acc)
+        if not cascade and state_valid:
+            # 9. 更新 INDI 传感器滤波状态（论文 Sec. IV、VI.A）
+            # (a) 世界系实际加速度 (= v_dot, 已含重力, 对应论文 a_lpf)。
+            a_lpf = acceleration_lpf_filter.update(measured_acc)
 
             # (c) 对执行器测量施加与 IMU 完全相同的主低通，匹配相位延迟。
-            omega_rotors_lpf = rotor_lpf_filter.update(omega_rotors)
-            delta_flaps_lpf = flap_lpf_filter.update(delta_flaps)
+            if estimate_actuators:
+                omega_rotors_est, delta_flaps_est = _advance_actuators(
+                    omega_rotors_est, delta_flaps_est, omega_cmd, delta_cmd,
+                    nominal_gains, dt, cfg,
+                )
+            omega_rotors_lpf = rotor_lpf_filter.update(
+                omega_rotors_est if estimate_actuators else omega_rotors
+            )
+            delta_flaps_lpf = flap_lpf_filter.update(
+                delta_flaps_est if estimate_actuators else delta_flaps
+            )
 
             # 论文 Eq. (43)：主低通后的舵面偏角再经过 1 Hz 二阶高通，得到
             # 瞬态分量；不含瞬态的舵面量用于 Eq. (46) 和平坦性变换。
@@ -537,11 +615,13 @@ def main(
 
             # (d) 瞬态襟翼加速度修正 (论文 Eq. 43):
             #     a_tilde_lpf = a_lpf - m^-1 * R_alpha^i * f_delta_hpf^alpha
-            R_alpha_to_i = R_b_to_i @ R_alpha_to_b
+            R_alpha_to_i = R_b_to_i_meas @ R_alpha_to_b
             a_lpf_tilde = a_lpf - (1.0 / cfg.mass) * (R_alpha_to_i @ f_delta_hpf)
 
         # 记录日志
         log_t.append(t)
+        if att_std > 0:
+            extra_log["measured_attitude_error"].append(att_error.copy())
         log_pos.append(true_pos)
         log_vel.append(true_vel)
         log_x_ref.append(x_ref)
@@ -549,7 +629,7 @@ def main(
         log_a_ref.append(a_ref)
         log_psi_ref.append(psi_ref)
         log_acceleration.append(a_real_i.copy())
-        log_euler.append(np.rad2deg(zxy_euler_from_quaternion(q_curr)))
+        log_euler.append(np.rad2deg(zxy_euler_from_quaternion(q_true)))
         log_euler_command.append(np.rad2deg(zxy_euler_from_quaternion(q_c)))
         log_angular_velocity.append(true_omega)
         log_angular_velocity_ref.append(omega_ref.copy())
@@ -558,6 +638,9 @@ def main(
         log_angular_acceleration_command.append(omega_dot_c.copy())
         log_rotors.append(omega_rotors.copy())
         log_flaps.append(np.rad2deg(delta_flaps))
+        if not state_valid:
+            print(f"积分发散，仿真在 {t + dt:.3f} s 停止。")
+            break
 
     print("仿真结束，正在绘图...")
     
@@ -676,11 +759,11 @@ def main(
             np.max(np.abs(differential_thrust))
         ),
         "finite": bool(
-            np.all(np.isfinite(state))
+            state_valid
             and np.all(np.isfinite(log_pos))
             and np.all(np.isfinite(log_euler))
         ),
-        "duration": float(t_end),
+        "duration": float(t_end if state_valid else log_t[-1]),
     }
 
 if __name__ == "__main__":
@@ -711,9 +794,13 @@ if __name__ == "__main__":
     )
     parser.add_argument("--log", default="flight_log.npz", help="NPZ 日志输出路径")
     parser.add_argument("--no-show", action="store_true", help="仿真后不打开绘图窗口")
-    parser.add_argument("--controller", choices=("indi", "adrc", "pid"), default="indi")
+    parser.add_argument("--controller", choices=("indi", "adrc", "pid", "iros2018"), default="indi")
     parser.add_argument("--wind", choices=WIND_NAMES, default="none")
+    parser.add_argument("--indi-actuator-model", action="store_true",
+                        help="使用名义执行器模型估计 INDI 转速和舵角")
     args = parser.parse_args()
+    settings = default_wind_settings(args.wind)
+    settings.indi_use_actuator_model = args.indi_actuator_model
     main(
         args.trajectory,
         args.laps,
@@ -721,5 +808,5 @@ if __name__ == "__main__":
         args.lap_time,
         args.log,
         not args.no_show,
-        controller=args.controller, wind=args.wind,
+        controller=args.controller, wind=args.wind, config=settings,
     )

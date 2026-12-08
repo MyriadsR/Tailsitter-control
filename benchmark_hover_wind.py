@@ -32,6 +32,10 @@ def run_case(case):
         cfg.sensor_vel_noise_std = 0.02
         cfg.sensor_gyro_noise_std = 0.02
         cfg.sensor_acc_noise_std = 0.15
+        cfg.sensor_att_noise_std = 0.003
+        cfg.sensor_att_noise_cutoff_hz = 25.0
+    if controller == "indi_est":
+        cfg.indi_use_actuator_model = True
     if ratio_pos:
         cfg.adrc_pos_omega_o = cfg.adrc_pos_omega_c * ratio_pos
         cfg.adrc_att_omega_o = cfg.adrc_att_omega_c * ratio_att
@@ -42,7 +46,7 @@ def run_case(case):
         with redirect_stdout(io.StringIO()):
             result = main(
                 trajectory,
-                controller=controller,
+                controller="indi" if controller == "indi_est" else controller,
                 wind=profile,
                 config=cfg,
                 log_path=path,
@@ -131,7 +135,7 @@ def _print_summary(rows):
             f"\n{suite.upper()}   RMS rates for tilt/flaps (deg/s) and rotors (rad/s^2)"
         )
         print(
-            "Trajectory  Wind             Ctrl   PosR  AttR   RMS m  MaxXY m"
+            "Trajectory  Wind             Ctrl      PosR  AttR   RMS m  MaxXY m"
             "    Tilt   Sat %  Tilt/s  Flap/s   Rotor/s Recov s"
         )
         for row in rows:
@@ -140,7 +144,7 @@ def _print_summary(rows):
             seconds = row["gust_recovery_s"]
             recovery = f"{seconds:.2f}" if seconds != "" else "-"
             print(
-                "{trajectory:11} {wind:16} {controller:5} {position_ratio!s:>5} "
+                "{trajectory:11} {wind:16} {controller:8} {position_ratio!s:>5} "
                 "{attitude_ratio!s:>5} {rmse_m:7.3f} {max_horizontal_m:8.3f} "
                 "{peak_tilt_deg:7.1f} {flap_sat_pct:7.2f} {tilt_rate_rms_deg_s:7.1f} "
                 "{flap_rate_rms_deg_s:7.1f} {rotor_rate_rms_rad_s2:9.1f} "
@@ -151,10 +155,13 @@ def _print_summary(rows):
 def benchmark(show):
     """运行控制器对比与带宽扫描并输出表格和图像，show 决定是否显示图窗。"""
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    cases = [(tr, "none", "adrc", 0, 0) for tr in ("hover", "hover-step")]
+    cases = [(tr, "none", c, 0, 0) for tr in ("hover", "hover-step")
+             for c in ("adrc", "iros2018")]
     cases += [
-        ("hover", w, c, 0, 0) for w in COMPARISON_WINDS for c in ("adrc", "pid", "indi")
+        ("hover", w, c, 0, 0) for w in COMPARISON_WINDS
+        for c in ("adrc", "iros2018", "pid", "indi")
     ]
+    cases.append(("hover", "composite_noisy", "indi_est", 0, 0))
     cases += [
         ("hover", "composite", "adrc", p, a)
         for p in POSITION_RATIOS
@@ -175,9 +182,9 @@ def benchmark(show):
     for ax, wind in zip(axes.flat, ("none", *COMPARISON_WINDS)):
         for row, time, error in results:
             if row["wind"] == wind and row["suite"] == "comparison":
-                label = (
-                    row["trajectory"] if wind == "none" else row["controller"].upper()
-                )
+                label = row["controller"].upper()
+                if wind == "none":
+                    label = f"{label} {row['trajectory']}"
                 ax.plot(time, error, label=label)
         ax.set(title=wind, xlabel="Time (s)", ylabel="Horizontal error (m)")
         ax.grid(alpha=0.2)

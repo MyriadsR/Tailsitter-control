@@ -9,7 +9,7 @@ import pyvista as pv
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-DEFAULT_MODEL_PATH = PROJECT_ROOT / "vis_vtol.stl"
+DEFAULT_MODEL_PATH = PROJECT_ROOT / "models" / "round8_short_support.vtp"
 
 # vis_vtol.stl 到项目机体系的固定坐标映射：
 #   STL +x -> body +z, STL +y -> body -y, STL +z -> body +x。
@@ -131,11 +131,11 @@ def ned_to_display(vectors):
     return displayed
 
 
-def prepare_stl_model(path, scale=1.0, origin_stl=None):
-    """读取 STL，并将其居中、缩放、转换到项目机体系。"""
+def prepare_model(path, scale=1.0, origin=None):
+    """VTP 使用项目机体系及自身原点，旧 STL 使用历史轴映射和包围盒中心。"""
     path = Path(path)
     if not path.is_file():
-        raise FileNotFoundError(f"找不到 STL 模型 {path}")
+        raise FileNotFoundError(f"找不到飞行器模型 {path}")
     if scale <= 0.0:
         raise ValueError("model_scale 必须大于 0")
 
@@ -144,22 +144,23 @@ def prepare_stl_model(path, scale=1.0, origin_stl=None):
         mesh = mesh.combine().extract_surface()
     mesh = mesh.triangulate()
     if mesh.n_points == 0 or mesh.n_cells == 0:
-        raise ValueError(f"{path} 中没有有效的 STL 三角面")
+        raise ValueError(f"{path} 中没有有效的三角面")
 
-    vertices_stl = np.asarray(mesh.points, dtype=float)
-    if not np.all(np.isfinite(vertices_stl)):
+    vertices = np.asarray(mesh.points, dtype=float)
+    if not np.all(np.isfinite(vertices)):
         raise ValueError(f"{path} 中包含 NaN 或无穷顶点")
-    minimum = np.min(vertices_stl, axis=0)
-    maximum = np.max(vertices_stl, axis=0)
-    if origin_stl is None:
-        origin_stl = 0.5 * (minimum + maximum)
+    minimum = np.min(vertices, axis=0)
+    maximum = np.max(vertices, axis=0)
+    body_frame = path.suffix.lower() == ".vtp"
+    if origin is None:
+        origin = np.zeros(3) if body_frame else 0.5 * (minimum + maximum)
     else:
-        origin_stl = np.asarray(origin_stl, dtype=float)
-        if origin_stl.shape != (3,) or not np.all(np.isfinite(origin_stl)):
+        origin = np.asarray(origin, dtype=float)
+        if origin.shape != (3,) or not np.all(np.isfinite(origin)):
             raise ValueError("model_origin 必须是三个有限数值")
 
-    centered_scaled = scale * (vertices_stl - origin_stl)
-    mesh.points = centered_scaled @ STL_TO_BODY_ROTATION.T
+    centered_scaled = scale * (vertices - origin)
+    mesh.points = centered_scaled if body_frame else centered_scaled @ STL_TO_BODY_ROTATION.T
     mesh.compute_normals(
         cell_normals=True,
         point_normals=True,
@@ -167,8 +168,11 @@ def prepare_stl_model(path, scale=1.0, origin_stl=None):
         auto_orient_normals=False,
         inplace=True,
     )
-    extent_stl = maximum - minimum
-    return mesh, origin_stl, extent_stl
+    return mesh, origin, maximum - minimum
+
+
+def prepare_stl_model(path, scale=1.0, origin_stl=None):
+    return prepare_model(path, scale=scale, origin=origin_stl)
 
 
 def load_flight_log(path):
@@ -267,9 +271,14 @@ def create_animation(
     )
 
     if model_mesh_body is not None:
+        material = {"color": "#3988D1"}
+        if "RGBA" in model_mesh_body.cell_data:
+            # 正确遮挡同一网格中的半透明桨盘和不透明翼身。
+            plotter.enable_depth_peeling()
+            material = {"scalars": "RGBA", "rgb": True, "preference": "cell"}
         aircraft_actor = plotter.add_mesh(
             model_mesh_body,
-            color="#3988D1",
+            **material,
             smooth_shading=True,
             split_sharp_edges=True,
             ambient=0.20,
@@ -456,12 +465,12 @@ def animate_log(
 
     model_mesh_body = None
     if model_path is not None:
-        model_mesh_body, origin_stl, extent_stl = prepare_stl_model(
-            model_path, scale=model_scale, origin_stl=model_origin
+        model_mesh_body, origin, extent = prepare_model(
+            model_path, scale=model_scale, origin=model_origin
         )
         print(
-            f"已加载 STL 模型 {model_path}: {model_mesh_body.n_cells} 个三角面, "
-            f"原始尺寸={extent_stl}, STL 原点={origin_stl}, 缩放={model_scale:g}"
+            f"已加载模型 {model_path}: {model_mesh_body.n_cells} 个三角面, "
+            f"原始尺寸={extent}, 旋转中心={origin}, 缩放={model_scale:g}"
         )
 
     time, position, euler_deg, position_ref = load_flight_log(log_path)
@@ -497,7 +506,7 @@ def animate_log(
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="使用 STL 飞行器模型显示 main_sim.py 生成的三维轨迹与姿态"
+        description="使用飞行器模型显示 main_sim.py 生成的三维轨迹与姿态"
     )
     parser.add_argument(
         "log",
@@ -520,30 +529,30 @@ def parse_args():
         "--model",
         type=Path,
         default=DEFAULT_MODEL_PATH,
-        help=f"STL 飞行器模型，默认 {DEFAULT_MODEL_PATH.name}",
+        help=f"机体系 VTP 或旧坐标系 STL 模型，默认 {DEFAULT_MODEL_PATH.name}",
     )
     parser.add_argument(
         "--no-model",
         action="store_true",
-        help="不显示 STL 模型，仅显示位置点（用于排查问题）",
+        help="仅显示位置点（用于排查问题）",
     )
     parser.add_argument(
         "--model-scale",
         type=float,
         default=1.0,
-        help="STL 模型缩放倍数，默认 1.0",
+        help="模型缩放倍数，默认 1.0",
     )
     parser.add_argument(
         "--model-origin",
         nargs=3,
         type=float,
         metavar=("X", "Y", "Z"),
-        help="STL 坐标中的旋转中心；默认使用模型包围盒中心",
+        help="模型坐标中的旋转中心，VTP 默认为原点，STL 默认为包围盒中心",
     )
     parser.add_argument(
         "--show-body-axes",
         action="store_true",
-        help="在 STL 上叠加机体三轴，用于检查模型坐标映射",
+        help="在模型上叠加机体三轴，用于检查模型坐标映射",
     )
     parser.add_argument(
         "--axis-length",

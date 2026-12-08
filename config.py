@@ -48,6 +48,7 @@ class TailsitterConfig:
         # 重新设计数字系数。
         self.control_rate_hz = 500.0
         self.indi_lpf_cutoff_hz = 15.0
+        self.indi_use_actuator_model = False  # 用名义执行器模型代替转速和舵角测量
         self.flap_hpf_cutoff_hz = 1.0
         
         # === alpha-theory 气动参数 (基于论文 Table 2 实验测量值) ===
@@ -118,13 +119,62 @@ class TailsitterConfig:
         self.pid_pos_integral_limit = 20.0  # m s
         self.pid_att_integral_limit = 0.5  # rad s
 
+        # IROS 2018 outer loops operate in NED. The velocity PI outputs newtons.
+        self.iros2018_kp_pos = np.array([1.9, 2.1, 2.5])
+        self.iros2018_kp_vel = self.mass * np.array([3.7, 4.3, 5.0])
+        self.iros2018_ki_vel = self.mass * np.array([4.0, 3.5, 4.0])
+        self.iros2018_vel_integral_limit = 6.0
+        self.iros2018_td_um = 22.0  # rad/s²
+        self.iros2018_td_horizon_s = 0.072  # n * dt in Eqs. 28–30
+
+        # Per vertical axis, place two fast angle/rate poles and one slower
+        # disturbance pole. Keep fast poles near the nominal servo bandwidth.
+        fast = np.array([43., 55., 43.])
+        slow = np.array([3.9, 12., 3.9])
+        self.iros2018_eso_eps = 0.04
+        self.iros2018_eso_alpha1 = 0.97
+        self.iros2018_eso_alpha2 = 0.85
+        self.iros2018_eso_beta1 = 2 * fast + slow
+        self.iros2018_eso_beta2 = (fast**2 + 2 * fast * slow) * (
+            self.iros2018_eso_eps**(1 - self.iros2018_eso_alpha1)
+        )
+        self.iros2018_eso_beta3 = fast**2 * slow * (
+            self.iros2018_eso_eps**(1 - self.iros2018_eso_alpha2)
+        )
+
+        # Eq. 32 outputs torque. Scale the small-error gains by vertical-frame
+        # principal inertias and by the inverse slope of each fal function.
+        inertia_v = np.diag(self.inertia_matrix)[[2, 1, 0]]
+        self.iros2018_nlsef_eps = 0.2
+        self.iros2018_nlsef_alpha1 = 0.85
+        self.iros2018_nlsef_alpha2 = 0.97
+        self.iros2018_nlsef_k1 = inertia_v * np.array([13.2, 11., 5.5])**2 * (
+            self.iros2018_nlsef_eps**(1 - self.iros2018_nlsef_alpha1)
+        )
+        self.iros2018_nlsef_k2 = inertia_v * np.array([33., 90., 15.]) * (
+            self.iros2018_nlsef_eps**(1 - self.iros2018_nlsef_alpha2)
+        )
+
         # 仅供被控对象使用；侧向系数吸收密度与面积 (kg/m)
         self.plant_c_DV = None
         self.plant_c_Y_side = 0.0
         self.plant_cp_offset_b = np.zeros(3)  # m
         self.plant_ang_damping = np.zeros(3)  # N m s/rad
         self.plant_flap_effectiveness_scale = 1.0
+        self.plant_motor_time_constant = None  # 带载电机时间常数 (s)
+        self.plant_servo_time_constant = None  # 带载舵机时间常数 (s)
         self.sensor_pos_noise_std = 0.0  # m
         self.sensor_vel_noise_std = 0.0  # m/s
         self.sensor_acc_noise_std = 0.0  # m/s²，NED 系线加速度
         self.sensor_gyro_noise_std = 0.0  # rad/s
+        self.sensor_att_noise_std = 0.0  # rad，机体系三轴 AHRS 姿态估计噪声标准差
+        self.sensor_att_noise_cutoff_hz = None  # Hz；None 表示白噪声，正数表示一阶低通/OU 相关 AHRS 噪声截止频率
+
+    @property
+    def iros2018_td_n(self):
+        """TD horizon in samples (36 at 500 Hz, 9 at 125 Hz)."""
+        return max(1., self.iros2018_td_horizon_s * self.control_rate_hz)
+
+    @iros2018_td_n.setter
+    def iros2018_td_n(self, samples):
+        self.iros2018_td_horizon_s = samples / self.control_rate_hz

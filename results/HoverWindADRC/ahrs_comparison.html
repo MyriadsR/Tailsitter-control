@@ -1,0 +1,653 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AHRS hover benchmark comparison</title><style>
+body{font:16px/1.5 "Inter",Arial,sans-serif;color:#192d3e;max-width:82rem;margin:2rem auto;padding:0 1.25rem}
+h1,h2{line-height:1.18}h2{margin:2.5rem 0 .3rem}p{max-width:78ch}.wrap{overflow-x:auto}
+table{border-collapse:collapse;font-size:.9rem;font-variant-numeric:tabular-nums;width:100%}th,td{text-align:right;padding:.45rem .5rem}
+thead{background:#eaf2f6}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+tbody tr:first-child{border-top:1px solid #abc2ce}.diverged{font-weight:bold;color:#9a302a}
+@media print{body{margin:0;font-size:10pt}table{font-size:8pt}section{break-inside:avoid}}
+</style><main><h1>AHRS noise in hover and stress benchmarks</h1>
+<p>Each run uses 15 seconds of simulated hover at 500 Hz with seed 42. The baseline was rerun from the working tree before the change. All modes share the same wind profile, controller settings and draws for position, velocity, gyro and accelerometer noise.</p>
+<p>On S4, IROS 2018 crosses the divergence threshold with 25 Hz attitude noise (19.31 m maximum horizontal error, 171.49° peak tilt). It passes with attitude noise off and with white jitter. Both INDI variants cross the S4 threshold in every mode. These outcomes describe one seed.</p>
+<p>Attitude noise is the per-axis standard deviation of a body-frame rotation vector. The 25 Hz and white runs use the same marginal amplitude. Stress runs are marked diverged for a nonfinite result, maximum horizontal error above 5 m, or peak tilt above 100°. Position RMSE includes all three axes. Tilt, flap and rotor rates are RMS finite differences of the physical signals.</p>
+<section><h2>composite_noisy</h2><p>Composite wind with sensor noise. AHRS amplitude when enabled is 0.003 rad per axis.</p><div class="wrap"><table><thead><tr><th>Controller</th><th>AHRS</th>
+<th>Position RMSE (m)</th>
+<th>Max horizontal (m)</th>
+<th>Peak tilt (°)</th>
+<th>Tilt rate (°/s)</th>
+<th>Flap rate (°/s)</th>
+<th>Rotor rate (rad/s²)</th>
+<th>Flap saturation (%)</th>
+<th>Outcome</th></tr></thead>
+<tbody>
+<tr><th scope='row'>adrc</th><td>Off</td>
+<td>0.1312</td>
+<td>0.369</td>
+<td>45.58</td>
+<td>37.5</td>
+<td>37.5</td>
+<td>396.8</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+<tr><th scope='row'>adrc</th><td>25 Hz</td>
+<td>0.1312</td>
+<td>0.370</td>
+<td>45.61</td>
+<td>37.5</td>
+<td>38.0</td>
+<td>401.7</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>iros2018</th><td>Off</td>
+<td>0.1240</td>
+<td>0.422</td>
+<td>50.48</td>
+<td>30.6</td>
+<td>33.0</td>
+<td>343.3</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+<tr><th scope='row'>iros2018</th><td>25 Hz</td>
+<td>0.1235</td>
+<td>0.420</td>
+<td>50.34</td>
+<td>30.7</td>
+<td>62.8</td>
+<td>515.3</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>pid</th><td>Off</td>
+<td>0.3258</td>
+<td>0.578</td>
+<td>50.43</td>
+<td>26.0</td>
+<td>29.4</td>
+<td>372.4</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+<tr><th scope='row'>pid</th><td>25 Hz</td>
+<td>0.3257</td>
+<td>0.578</td>
+<td>50.41</td>
+<td>26.1</td>
+<td>31.0</td>
+<td>385.0</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi</th><td>Off</td>
+<td>0.1812</td>
+<td>0.326</td>
+<td>66.10</td>
+<td>97.6</td>
+<td>77.5</td>
+<td>298.6</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+<tr><th scope='row'>indi</th><td>25 Hz</td>
+<td>0.1809</td>
+<td>0.326</td>
+<td>66.11</td>
+<td>97.6</td>
+<td>77.6</td>
+<td>299.6</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi_est</th><td>Off</td>
+<td>0.1812</td>
+<td>0.326</td>
+<td>66.10</td>
+<td>97.6</td>
+<td>77.5</td>
+<td>298.6</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+<tr><th scope='row'>indi_est</th><td>25 Hz</td>
+<td>0.1809</td>
+<td>0.326</td>
+<td>66.11</td>
+<td>97.6</td>
+<td>77.6</td>
+<td>299.6</td>
+<td>0.00</td>
+<td class='finite'>finite</td></tr>
+</tbody>
+</table></div></section>
+<section><h2>S1_vib_noise</h2><p>Vibration noise. AHRS amplitude when enabled is 0.010 rad per axis.</p><div class="wrap"><table><thead><tr><th>Controller</th><th>AHRS</th>
+<th>Position RMSE (m)</th>
+<th>Max horizontal (m)</th>
+<th>Peak tilt (°)</th>
+<th>Tilt rate (°/s)</th>
+<th>Flap rate (°/s)</th>
+<th>Rotor rate (rad/s²)</th>
+<th>Flap saturation (%)</th>
+<th>Outcome</th></tr></thead>
+<tbody>
+<tr><th scope='row'>adrc</th><td>Off</td>
+<td>0.1311</td>
+<td>0.368</td>
+<td>45.60</td>
+<td>36.4</td>
+<td>57.8</td>
+<td>585.4</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>adrc</th><td>25 Hz</td>
+<td>0.1310</td>
+<td>0.369</td>
+<td>45.71</td>
+<td>36.6</td>
+<td>60.9</td>
+<td>617.9</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>adrc</th><td>White</td>
+<td>0.1310</td>
+<td>0.368</td>
+<td>45.64</td>
+<td>36.4</td>
+<td>60.6</td>
+<td>610.5</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>iros2018</th><td>Off</td>
+<td>0.1240</td>
+<td>0.422</td>
+<td>50.45</td>
+<td>30.5</td>
+<td>35.6</td>
+<td>415.8</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>iros2018</th><td>25 Hz</td>
+<td>0.1225</td>
+<td>0.417</td>
+<td>51.43</td>
+<td>32.2</td>
+<td>183.9</td>
+<td>1420.4</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>iros2018</th><td>White</td>
+<td>0.1228</td>
+<td>0.416</td>
+<td>50.51</td>
+<td>30.5</td>
+<td>127.4</td>
+<td>834.7</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>pid</th><td>Off</td>
+<td>0.3257</td>
+<td>0.577</td>
+<td>50.45</td>
+<td>25.8</td>
+<td>65.8</td>
+<td>714.7</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>pid</th><td>25 Hz</td>
+<td>0.3254</td>
+<td>0.579</td>
+<td>50.35</td>
+<td>26.2</td>
+<td>73.7</td>
+<td>782.2</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>pid</th><td>White</td>
+<td>0.3255</td>
+<td>0.578</td>
+<td>50.42</td>
+<td>26.0</td>
+<td>73.5</td>
+<td>780.3</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi</th><td>Off</td>
+<td>0.1843</td>
+<td>0.326</td>
+<td>66.25</td>
+<td>97.7</td>
+<td>93.1</td>
+<td>592.0</td>
+<td>0.13</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi</th><td>25 Hz</td>
+<td>0.1835</td>
+<td>0.326</td>
+<td>66.34</td>
+<td>97.7</td>
+<td>94.6</td>
+<td>597.1</td>
+<td>0.13</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi</th><td>White</td>
+<td>0.1840</td>
+<td>0.326</td>
+<td>66.28</td>
+<td>97.7</td>
+<td>94.4</td>
+<td>596.9</td>
+<td>0.13</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi_est</th><td>Off</td>
+<td>0.1843</td>
+<td>0.326</td>
+<td>66.25</td>
+<td>97.7</td>
+<td>93.1</td>
+<td>592.0</td>
+<td>0.13</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi_est</th><td>25 Hz</td>
+<td>0.1835</td>
+<td>0.326</td>
+<td>66.34</td>
+<td>97.7</td>
+<td>94.6</td>
+<td>597.1</td>
+<td>0.13</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi_est</th><td>White</td>
+<td>0.1840</td>
+<td>0.326</td>
+<td>66.28</td>
+<td>97.7</td>
+<td>94.4</td>
+<td>596.9</td>
+<td>0.13</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+</table></div></section>
+<section><h2>S2_flap_loss_40</h2><p>40% flap effectiveness loss. AHRS amplitude when enabled is 0.005 rad per axis.</p><div class="wrap"><table><thead><tr><th>Controller</th><th>AHRS</th>
+<th>Position RMSE (m)</th>
+<th>Max horizontal (m)</th>
+<th>Peak tilt (°)</th>
+<th>Tilt rate (°/s)</th>
+<th>Flap rate (°/s)</th>
+<th>Rotor rate (rad/s²)</th>
+<th>Flap saturation (%)</th>
+<th>Outcome</th></tr></thead>
+<tbody>
+<tr><th scope='row'>adrc</th><td>Off</td>
+<td>0.2048</td>
+<td>0.579</td>
+<td>46.95</td>
+<td>72.7</td>
+<td>78.2</td>
+<td>739.8</td>
+<td>0.12</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>adrc</th><td>25 Hz</td>
+<td>0.2049</td>
+<td>0.578</td>
+<td>46.98</td>
+<td>72.4</td>
+<td>78.3</td>
+<td>743.7</td>
+<td>0.11</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>iros2018</th><td>Off</td>
+<td>0.1556</td>
+<td>0.598</td>
+<td>51.71</td>
+<td>43.7</td>
+<td>50.2</td>
+<td>425.7</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>iros2018</th><td>25 Hz</td>
+<td>0.1549</td>
+<td>0.595</td>
+<td>52.01</td>
+<td>43.3</td>
+<td>101.8</td>
+<td>805.6</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>pid</th><td>Off</td>
+<td>0.4357</td>
+<td>1.163</td>
+<td>52.39</td>
+<td>31.1</td>
+<td>44.8</td>
+<td>515.5</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>pid</th><td>25 Hz</td>
+<td>0.4363</td>
+<td>1.166</td>
+<td>52.36</td>
+<td>31.2</td>
+<td>47.9</td>
+<td>540.2</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi</th><td>Off</td>
+<td>0.8327</td>
+<td>1.373</td>
+<td>83.09</td>
+<td>212.0</td>
+<td>144.3</td>
+<td>756.9</td>
+<td>14.64</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi</th><td>25 Hz</td>
+<td>0.8329</td>
+<td>1.376</td>
+<td>83.17</td>
+<td>212.2</td>
+<td>144.5</td>
+<td>760.1</td>
+<td>14.60</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi_est</th><td>Off</td>
+<td>0.8327</td>
+<td>1.373</td>
+<td>83.09</td>
+<td>212.0</td>
+<td>144.3</td>
+<td>756.9</td>
+<td>14.64</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi_est</th><td>25 Hz</td>
+<td>0.8329</td>
+<td>1.376</td>
+<td>83.17</td>
+<td>212.2</td>
+<td>144.5</td>
+<td>760.1</td>
+<td>14.60</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+</table></div></section>
+<section><h2>S3_lag_mismatch</h2><p>Actuator lag mismatch. AHRS amplitude when enabled is 0.005 rad per axis.</p><div class="wrap"><table><thead><tr><th>Controller</th><th>AHRS</th>
+<th>Position RMSE (m)</th>
+<th>Max horizontal (m)</th>
+<th>Peak tilt (°)</th>
+<th>Tilt rate (°/s)</th>
+<th>Flap rate (°/s)</th>
+<th>Rotor rate (rad/s²)</th>
+<th>Flap saturation (%)</th>
+<th>Outcome</th></tr></thead>
+<tbody>
+<tr><th scope='row'>adrc</th><td>Off</td>
+<td>0.1404</td>
+<td>0.402</td>
+<td>46.19</td>
+<td>59.1</td>
+<td>69.7</td>
+<td>638.8</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>adrc</th><td>25 Hz</td>
+<td>0.1388</td>
+<td>0.403</td>
+<td>46.15</td>
+<td>57.5</td>
+<td>68.0</td>
+<td>616.1</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>iros2018</th><td>Off</td>
+<td>0.1281</td>
+<td>0.469</td>
+<td>52.07</td>
+<td>44.8</td>
+<td>56.5</td>
+<td>494.5</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>iros2018</th><td>25 Hz</td>
+<td>0.1270</td>
+<td>0.467</td>
+<td>51.28</td>
+<td>45.3</td>
+<td>77.2</td>
+<td>648.5</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>pid</th><td>Off</td>
+<td>0.3466</td>
+<td>0.721</td>
+<td>51.18</td>
+<td>32.0</td>
+<td>33.6</td>
+<td>365.9</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>pid</th><td>25 Hz</td>
+<td>0.3466</td>
+<td>0.722</td>
+<td>51.13</td>
+<td>31.9</td>
+<td>35.1</td>
+<td>382.7</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi</th><td>Off</td>
+<td>3.0388</td>
+<td>3.404</td>
+<td>115.84</td>
+<td>385.0</td>
+<td>150.7</td>
+<td>1539.9</td>
+<td>15.16</td>
+<td class='diverged'>diverged</td></tr>
+<tr><th scope='row'>indi</th><td>25 Hz</td>
+<td>3.1413</td>
+<td>3.990</td>
+<td>118.98</td>
+<td>379.1</td>
+<td>148.3</td>
+<td>1594.1</td>
+<td>15.02</td>
+<td class='diverged'>diverged</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi_est</th><td>Off</td>
+<td>1.2512</td>
+<td>1.366</td>
+<td>87.10</td>
+<td>289.4</td>
+<td>172.1</td>
+<td>898.4</td>
+<td>16.02</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>indi_est</th><td>25 Hz</td>
+<td>1.2523</td>
+<td>1.402</td>
+<td>86.47</td>
+<td>289.1</td>
+<td>172.0</td>
+<td>901.2</td>
+<td>16.17</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+</table></div></section>
+<section><h2>S4_harsh_outdoor</h2><p>Harsh outdoor conditions. AHRS amplitude when enabled is 0.010 rad per axis.</p><div class="wrap"><table><thead><tr><th>Controller</th><th>AHRS</th>
+<th>Position RMSE (m)</th>
+<th>Max horizontal (m)</th>
+<th>Peak tilt (°)</th>
+<th>Tilt rate (°/s)</th>
+<th>Flap rate (°/s)</th>
+<th>Rotor rate (rad/s²)</th>
+<th>Flap saturation (%)</th>
+<th>Outcome</th></tr></thead>
+<tbody>
+<tr><th scope='row'>adrc</th><td>Off</td>
+<td>0.2220</td>
+<td>0.535</td>
+<td>49.74</td>
+<td>108.1</td>
+<td>125.9</td>
+<td>1233.0</td>
+<td>5.35</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>adrc</th><td>25 Hz</td>
+<td>0.2162</td>
+<td>0.517</td>
+<td>47.96</td>
+<td>106.0</td>
+<td>123.6</td>
+<td>1228.8</td>
+<td>5.35</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>adrc</th><td>White</td>
+<td>0.2196</td>
+<td>0.527</td>
+<td>48.97</td>
+<td>107.3</td>
+<td>125.1</td>
+<td>1233.7</td>
+<td>5.24</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>iros2018</th><td>Off</td>
+<td>0.1641</td>
+<td>0.636</td>
+<td>59.06</td>
+<td>66.6</td>
+<td>79.6</td>
+<td>761.3</td>
+<td>1.61</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>iros2018</th><td>25 Hz</td>
+<td>9.3469</td>
+<td>19.310</td>
+<td>171.49</td>
+<td>3863.7</td>
+<td>161.8</td>
+<td>9578.6</td>
+<td>73.35</td>
+<td class='diverged'>diverged</td></tr>
+<tr><th scope='row'>iros2018</th><td>White</td>
+<td>0.1689</td>
+<td>0.622</td>
+<td>59.56</td>
+<td>81.1</td>
+<td>123.5</td>
+<td>2167.8</td>
+<td>4.32</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>pid</th><td>Off</td>
+<td>0.4626</td>
+<td>1.288</td>
+<td>52.31</td>
+<td>39.4</td>
+<td>51.1</td>
+<td>517.1</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>pid</th><td>25 Hz</td>
+<td>0.4643</td>
+<td>1.296</td>
+<td>52.25</td>
+<td>39.8</td>
+<td>55.8</td>
+<td>562.0</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+<tr><th scope='row'>pid</th><td>White</td>
+<td>0.4634</td>
+<td>1.291</td>
+<td>52.29</td>
+<td>39.6</td>
+<td>55.2</td>
+<td>558.2</td>
+<td>0.00</td>
+<td class='ok'>ok</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi</th><td>Off</td>
+<td>33.9769</td>
+<td>69.345</td>
+<td>178.11</td>
+<td>475.1</td>
+<td>200.4</td>
+<td>4109.2</td>
+<td>16.84</td>
+<td class='diverged'>diverged</td></tr>
+<tr><th scope='row'>indi</th><td>25 Hz</td>
+<td>4.0178</td>
+<td>5.033</td>
+<td>176.52</td>
+<td>460.4</td>
+<td>182.3</td>
+<td>3180.1</td>
+<td>21.49</td>
+<td class='diverged'>diverged</td></tr>
+<tr><th scope='row'>indi</th><td>White</td>
+<td>5.1434</td>
+<td>10.382</td>
+<td>173.44</td>
+<td>453.8</td>
+<td>223.6</td>
+<td>3372.6</td>
+<td>16.25</td>
+<td class='diverged'>diverged</td></tr>
+</tbody>
+<tbody>
+<tr><th scope='row'>indi_est</th><td>Off</td>
+<td>3.5301</td>
+<td>3.893</td>
+<td>178.77</td>
+<td>489.0</td>
+<td>246.0</td>
+<td>3641.1</td>
+<td>27.24</td>
+<td class='diverged'>diverged</td></tr>
+<tr><th scope='row'>indi_est</th><td>25 Hz</td>
+<td>4.4456</td>
+<td>10.253</td>
+<td>179.32</td>
+<td>387.2</td>
+<td>196.9</td>
+<td>3142.5</td>
+<td>22.14</td>
+<td class='diverged'>diverged</td></tr>
+<tr><th scope='row'>indi_est</th><td>White</td>
+<td>3.0385</td>
+<td>6.934</td>
+<td>179.08</td>
+<td>343.5</td>
+<td>174.6</td>
+<td>2503.6</td>
+<td>30.40</td>
+<td class='diverged'>diverged</td></tr>
+</tbody>
+</table></div></section>
+</main></html>
