@@ -26,7 +26,7 @@ from environment.wind import (
     SinusoidalWind,
     TimeWindowWind,
 )
-from main_sim import main, zxy_euler_from_quaternion
+from main_sim import _hover_trim_flap_deflection, main, zxy_euler_from_quaternion
 from utils.filters import SecondOrderButterworthFilter
 
 
@@ -321,7 +321,9 @@ class IROS2018Tests(unittest.TestCase):
 
     def test_vertical_frame_and_initialization(self):
         np.testing.assert_allclose(self.hover.as_matrix() @ R_V_TO_B, np.eye(3), atol=1e-14)
-        np.testing.assert_array_equal(self.ctrl.I_v, [0.0115, 0.003, 0.0095])
+        np.testing.assert_array_equal(
+            self.ctrl.I_v, np.diag(self.cfg.inertia_matrix)[[2, 1, 0]]
+        )
         for angles in ([0, 0, 0], [0.3, 0, 0], [0, -0.4, 0], [0, 0, 2.4], [0.3, -0.4, 2.4]):
             with self.subTest(angles=angles):
                 self.ctrl.reset(self.zero, self.zero, self.zero)
@@ -337,8 +339,9 @@ class IROS2018Tests(unittest.TestCase):
     def test_calm_trim_first_command(self):
         cfg, ctrl = self.cfg, self.ctrl
         gravity = np.array([0., 0., cfg.g])
+        trim = _hover_trim_flap_deflection(cfg)
         q0, thrust = FlatnessAttitudeController(cfg).compute_desired_attitude_and_thrust(
-            -cfg.mass * gravity, self.zero, -0.54, 0., np.roll(self.hover.as_quat(), 1)
+            -cfg.mass * gravity, self.zero, 2.0 * trim, 0., np.roll(self.hover.as_quat(), 1)
         )
         rotation = Rotation.from_quat(np.roll(q0, -1))
         body_x = rotation.as_matrix()[:, 0]
@@ -353,7 +356,7 @@ class IROS2018Tests(unittest.TestCase):
         np.testing.assert_allclose(ctrl.z3 + ctrl.b_vec * ctrl.u_prev, self.zero, atol=1e-12)
         np.testing.assert_allclose(diag["m_d"], -d_m, atol=1e-12)
         self.assertAlmostEqual(diag["T_d"], thrust)
-        np.testing.assert_allclose(flaps, -0.27, atol=0.002)
+        np.testing.assert_allclose(flaps, trim, atol=1e-4)
 
     def test_ned_force_to_attitude(self):
         for ref, yaw in [([0.3, 0, 0], 0.), ([0, 0.3, 0], 0.), ([0.3, -0.2, 0], 1.2),
@@ -493,7 +496,8 @@ class IROS2018Tests(unittest.TestCase):
         self.cfg.delta_max = 0.00001
         _, _, second = self.step(self.hover, np.ones(3), omega=omega * 100)
         self.assertTrue(second["alloc_info"]["flap_saturated"])
-        u = R_V_TO_B.T @ second["m_d"]
+        self.assertLess(np.linalg.norm(second["m_act"]), np.linalg.norm(second["m_d"]))
+        u = R_V_TO_B.T @ second["m_act"]
         np.testing.assert_array_equal(self.ctrl.u_prev, u)
         z2 = second["eso_z2"]
         F0 = -np.cross(z2, inertia * z2) / inertia
@@ -516,9 +520,9 @@ class IROS2018Tests(unittest.TestCase):
                 self.assertAlmostEqual(info["T_d_act"], thrust)
                 self.assertFalse(info["flap_saturated"] or info["motor_saturated"])
                 moment = aero.compute_forces_and_moments(self.zero, *motors, *flaps)[1]
-                # Nominal roll authority includes small motor cant and reaction torque.
+                # Simplified mixer omits c_DT=0.0264 slipstream axial loss (~2.9% yaw gap).
                 realized = R_V_TO_B.T @ (moment - trim)
-                np.testing.assert_allclose(realized[axis], u[axis], rtol=0.015)
+                np.testing.assert_allclose(realized[axis], u[axis], rtol=0.035)
                 self.assertAlmostEqual(info["T_act"][0] - info["T_act"][1], u[0] / cfg.l_Ty)
         motors, flaps, info = ctrl.allocate_controls(0., np.array([100., 100., 0.]))
         np.testing.assert_allclose(motors, [cfg.omega_max, cfg.omega_min])
@@ -698,7 +702,11 @@ class FlightTests(unittest.TestCase):
                 self.assertEqual(pitch_est[0], 0.)
                 thrust = cfg.c_T * np.sum(log["rotor_speed"][settled]**2, axis=1)
                 np.testing.assert_allclose(pitch_est[settled], cfg.c_mu_T * thrust, rtol=0.02)
-                np.testing.assert_allclose(np.deg2rad(log["flap_deg"][settled]), -0.27, atol=0.005)
+                np.testing.assert_allclose(
+                    np.deg2rad(log["flap_deg"][settled]),
+                    _hover_trim_flap_deflection(cfg),
+                    atol=0.002,
+                )
                 error = log["position"][settled] - log["position_ref"][settled]
                 self.assertLess(np.linalg.norm(error, axis=1).max(), 0.02)
                 self.assertLess(np.linalg.norm(log["angular_velocity"][settled], axis=1).max(), 0.05)
@@ -925,7 +933,7 @@ class FlightTests(unittest.TestCase):
                 log_path=Path(folder) / "log.npz",
             )
         self.assertTrue(result["finite"])
-        self.assertAlmostEqual(result["rms_position_error"], 0.151, places=3)
+        self.assertAlmostEqual(result["rms_position_error"], 0.154, places=3)
 
     def test_hover_and_gust_recovery(self):
         """检查静风及阵风结束后的悬停位置和速度。"""

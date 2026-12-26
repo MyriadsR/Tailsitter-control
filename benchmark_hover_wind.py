@@ -71,12 +71,16 @@ def run_case(case):
                 "wind": wind,
                 "controller": controller,
                 "suite": "sweep" if ratio_pos else "comparison",
-                "position_ratio": float(
-                    np.mean(cfg.adrc_pos_omega_o / cfg.adrc_pos_omega_c)
+                "position_ratio": round(
+                    float(np.mean(cfg.adrc_pos_omega_o / cfg.adrc_pos_omega_c)),
+                    6,
                 )
                 if controller == "adrc"
                 else "",
-                "attitude_ratio": cfg.adrc_att_omega_o / cfg.adrc_att_omega_c
+                "attitude_ratio": round(
+                    float(np.mean(cfg.adrc_att_omega_o / cfg.adrc_att_omega_c)),
+                    6,
+                )
                 if controller == "adrc"
                 else "",
                 "max_horizontal_m": horizontal.max(),

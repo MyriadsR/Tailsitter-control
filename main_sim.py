@@ -88,6 +88,14 @@ def _advance_actuators(rotors, flaps, omega_cmd, delta_cmd, gains, dt, cfg):
     )
 
 
+def _hover_trim_flap_deflection(cfg):
+    """按静风悬停俯仰力矩平衡计算名义双舵对称配平角 (rad)。"""
+    denom = cfg.l_dx * cfg.c_LT_delta * np.cos(cfg.alpha_0 + cfg.alpha_T)
+    if abs(denom) <= 1e-12:
+        return 0.0
+    return float(np.clip(cfg.c_mu_T / denom, -cfg.delta_max, cfg.delta_max))
+
+
 def main(
     trajectory_name="segments",
     laps=None,
@@ -237,7 +245,7 @@ def main(
         # 定常圆周飞行中 c_mu_T 需要由同向舵面力矩抵消。
         # 舵面配平又会改变平坦性变换的姿态和总推力，因此在
         # 启动仿真前做少量不动点迭代，避免从零舵偏瞬间跳到配平值。
-        initial_flap_deflection = -0.27
+        initial_flap_deflection = _hover_trim_flap_deflection(cfg)
         q_0 = q_seed
         for _ in range(12):
             q_0, thrust_0, phi_0, theta_bar_0 = (
@@ -303,7 +311,7 @@ def main(
         omega_0 = np.zeros(3)
         q_seed = zxy_euler_to_quaternion(psi_0, 0.0, np.pi / 2.0)
         f_hover = -cfg.mass * np.array([0.0, 0.0, cfg.g])
-        initial_flap_deflection = -0.27
+        initial_flap_deflection = _hover_trim_flap_deflection(cfg)
         q_0, thrust_0 = att_flat.compute_desired_attitude_and_thrust(
             f_hover,
             vel_0,

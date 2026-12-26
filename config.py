@@ -13,53 +13,54 @@ import numpy as np
 
 class TailsitterConfig:
     def __init__(self):
-        # === 基础物理参数 ===
-        self.mass = 0.7  # 飞行器质量 (kg) [cite: 798]
+        # === 基础物理参数 (2026-12-26 最终辨识与标定参数) ===
+        self.mass = 1.257  # 整机飞行质量，含 4S 电池与 7x5E 桨 (kg)
         self.g = 9.81
-        self.rho = 1.225  # 论文参数辨识使用的标准海平面空气密度 (kg/m^3)
+        self.rho = 1.225  # 参数辨识使用的标准海平面空气密度 (kg/m^3)
         
         # === 几何参数 ===
-        self.alpha_0 = np.deg2rad(-2.0)  # 零升力迎角 (论文未公布，按弯度翼型估算)
-        self.alpha_T = np.deg2rad(-5.0)  # 推力安装角，论文 Table 1
+        self.alpha_0 = np.deg2rad(-2.359394)  # 零升力迎角 (OpenVSP/VSPAERO)
+        self.alpha_T = 0.0  # 推力安装角 (CATIA 装配核对)
         
         # 几何臂长 (m)
-        self.l_Ty = 0.15     # 电机到对称面的横向距离，按 0.55 m 翼展和照片比例估算
-        self.l_dy = 0.12     # 襟翼气动中心的横向距离，按照片和梯形翼面积中心估算
-        self.l_dx = 0.075    # 气动中心到横轴(Y轴)的距离 [cite: 688]
+        self.l_Ty = 0.173    # 单侧电机展向力臂 (346 / 2 mm)
+        self.l_dy = 0.2219   # 舵面展向面积加权中心力臂 (elevon_quarter_chord.csv)
+        self.l_dx = 0.1262   # 舵面四分之一弦纵向力臂 ((324.1574 - 198.0) mm)
         
         # === 推力与电机参数 ===
-        # c_T 由论文悬停编码器频率、Fig. 11 的 6.1 N 差分推力和
-        # 博士论文的最大转速交叉反算；作者未公布台架测量原值。
-        self.c_T = 1.8e-6    # T_i = c_T * omega_i^2, N/(rad/s)^2
-        self.c_mu = 2.2e-8   # Q_i = c_mu * omega_i^2, N*m/(rad/s)^2
-        self.c_mu_T = -0.025 # 论文基于悬停配平辨识的推力俯仰力矩系数 (m)
+        # 由 APC 7x5E 静态拟合折算至 rho = 1.225 kg/m^3 及 slipstream_55mm 辨识
+        self.c_T = 4.39713e-6    # T_i = c_T * omega_i^2, N/(rad/s)^2
+        self.c_mu = 5.51342e-8   # Q_i = c_mu * omega_i^2, N*m/(rad/s)^2
+        self.c_mu_T = -0.000389  # 14 trim 段静态中位推力俯仰力矩系数 (m)
 
         # === 执行器范围与动态 ===
         self.omega_min = 0.0
-        self.omega_max = 2500.0          # 博士论文中接近最大值的转速 (rad/s)
-        self.motor_time_constant = 0.04  # 依据 Fig. 11 响应速度估算 (s)
-        self.delta_max = 1.0             # Fig. 11 中接近满舵的约 +/-1 rad
-        self.servo_time_constant = 0.03  # MKS HV93i 响应量级 (s)
-        self.servo_rate_max = 25.0       # 考虑气动负载后的舵面速率限制 (rad/s)
+        self.omega_max = 1885.0          # APC 7x5E 静态拟合上限 18,000 rpm (rad/s)
+        self.motor_time_constant = 0.04  # 2026-12-25 带桨实飞辨识区间 [0.0349, 0.0505] s
+        self.delta_max = 0.65            # 实测有效约 ±37 deg (机械间隙校核 ±45 deg)
+        self.servo_time_constant = 0.03  # 无载 10.4 / 14.0 ms，仿真取保守值 30 ms (s)
+        self.servo_rate_max = 7.21       # 无载最慢右舵上偏 413.15 deg/s (rad/s)
 
         # === 控制与传感器滤波（论文 Sec. VI.A）===
         # 论文实验在 2000 Hz 下更新控制器。为兼顾仿真速度，当前数值仿真
         # 使用 500 Hz；滤波器仍保持论文的阶数和截止频率，并根据该采样率
         # 重新设计数字系数。
         self.control_rate_hz = 500.0
-        self.indi_lpf_cutoff_hz = 15.0
+        self.indi_lpf_cutoff_hz = 11.0
         self.indi_use_actuator_model = False  # 用名义执行器模型代替转速和舵角测量
         self.flap_hpf_cutoff_hz = 1.0
+        # 接近满推力时为偏航差动推力保留单电机推力范围的比例上限
+        self.diff_thrust_max_fraction = 0.75
         
-        # === alpha-theory 气动参数 (基于论文 Table 2 实验测量值) ===
-        self.c_LV = 0.29     # 机翼升力系数 [cite: 670]
-        self.c_DV = 0.0      # 机翼阻力系数 (室内低速近似为0) [cite: 670, 718]
+        # === phi-theory 气动参数 (rho = 1.225 kg/m^3, VSPAERO + slipstream_55mm 辨识) ===
+        self.c_LV = 0.418290     # 机翼升力系数 (kg/m)
+        self.c_DV = 0.002244     # 机翼阻力系数 (kg/m)
         
-        self.c_LT = 2.23     # 螺旋桨滑流诱导升力系数 [cite: 670]
-        self.c_DT = 0.0      # 螺旋桨滑流诱导阻力系数 [cite: 670]
+        self.c_LT = 1.542421     # 滑流诱导升力系数
+        self.c_DT = 0.026378     # 滑流轴向推力损失系数 (等效值，依赖 c_T 标度)
         
-        self.c_LV_delta = 0.18 # 襟翼偏转带来的升力导数 [cite: 670]
-        self.c_LT_delta = 1.25 # 滑流中襟翼偏转的升力导数 [cite: 670]
+        self.c_LV_delta = 0.090582  # 自由来流舵效系数 (kg/(m*rad))
+        self.c_LT_delta = 0.345908  # 滑流舵效系数 (1/rad, -55 mm IMU 杆臂补偿)
 
         # === 外环位置与速度控制器增益 (在机体坐标系下定义) ===
         # 机体 X 轴 (纵向, 推力轴) 的控制通常可以稍微激进一点
@@ -77,22 +78,22 @@ class TailsitterConfig:
         self.kv_z = 2.0   
         self.ka_z = 0.0
 
-        # === 惯性张量 (几何/质量分布估算值, 单位: kg*m^2) ===
-        # 论文定义 b_x 为弦向、b_y 为展向，因此飞翼应有 J_xx,J_zz > J_yy。
+        # === 惯性张量 (配套 slipstream_55mm 的 CAD+实机质量分布估计, 单位: kg*m^2) ===
+        # FRD 机体系，J_13 = J_31 = -I_xz。
         self.inertia_matrix = [
-            [0.0095, 0.0,    0.0],
-            [0.0,    0.0030, 0.0],
-            [0.0,    0.0,    0.0115]
+            [0.02741, 0.0,     0.00025],
+            [0.0,     0.01182, 0.0],
+            [0.00025, 0.0,     0.03886],
         ]
 
-        # === 内环姿态 PD 控制器增益 ===
+        # === 内环姿态 PD 控制器增益 (针对 1.257 kg 新机型重整定) ===
         # 滚转轴 (Roll - 靠副翼/差动舵面)
-        self.k_xi_roll = 78.4
-        self.k_omega_roll = 14.0
+        self.k_xi_roll = 64.0
+        self.k_omega_roll = 16.0
         
         # 俯仰轴 (Pitch - 靠升降舵，受空速影响，响应略慢)
-        self.k_xi_pitch = 54.88
-        self.k_omega_pitch = 9.8
+        self.k_xi_pitch = 45.0
+        self.k_omega_pitch = 13.5
         
         # 偏航轴 (Yaw - 靠差速推力，响应极快)
         self.k_xi_yaw = 54.88
@@ -104,12 +105,13 @@ class TailsitterConfig:
         self.f_z_up_min = 1.5
         # 外环默认使用二阶速度观测器，设为 3 可对比三阶位置观测器。
         self.adrc_pos_leso_order = 2
-        # NED 三轴带宽 (rad/s)；速度观测器兼顾阵风跟踪与噪声下的舵速。
-        self.adrc_pos_omega_c = np.array([2.3, 2.8, 2.5])
+        # NED 三轴带宽 (rad/s)；拉大与内环俯仰/偏航的频带分离比以消除阵风欠阻尼振荡。
+        self.adrc_pos_omega_c = np.array([1.85, 2.35, 2.50])
         self.adrc_pos_omega_o = 6 * self.adrc_pos_omega_c
-        # 内环观测器取 24.75 rad/s，低于电机 (25) 与舵机 (33.3) 的极点频率。
-        self.adrc_att_omega_c = 9.0
-        self.adrc_att_omega_o = 2.75 * self.adrc_att_omega_c
+        # 机体系三轴内环带宽 [roll, pitch, yaw] (rad/s)：滚转/俯仰舵面保持低带宽防速率饱和，
+        # 悬停侧向对应的机体偏航由双电机差动推力驱动，恢复高带宽以消除展向阵风振荡。
+        self.adrc_att_omega_c = np.array([6.0, 6.1, 10.2])
+        self.adrc_att_omega_o = 2.55 * self.adrc_att_omega_c
         self.pid_pos_kp = 4.0
         self.pid_pos_kd = 4.0
         self.pid_pos_ki = 1.5
@@ -129,7 +131,7 @@ class TailsitterConfig:
 
         # Per vertical axis, place two fast angle/rate poles and one slower
         # disturbance pole. Keep fast poles near the nominal servo bandwidth.
-        fast = np.array([43., 55., 43.])
+        fast = np.array([38., 44., 38.])
         slow = np.array([3.9, 12., 3.9])
         self.iros2018_eso_eps = 0.04
         self.iros2018_eso_alpha1 = 0.97
@@ -151,7 +153,7 @@ class TailsitterConfig:
         self.iros2018_nlsef_k1 = inertia_v * np.array([13.2, 11., 5.5])**2 * (
             self.iros2018_nlsef_eps**(1 - self.iros2018_nlsef_alpha1)
         )
-        self.iros2018_nlsef_k2 = inertia_v * np.array([33., 90., 15.]) * (
+        self.iros2018_nlsef_k2 = inertia_v * np.array([30., 70., 15.]) * (
             self.iros2018_nlsef_eps**(1 - self.iros2018_nlsef_alpha2)
         )
 

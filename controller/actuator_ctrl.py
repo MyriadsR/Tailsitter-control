@@ -83,7 +83,16 @@ class ControlAllocator:
         # 的可行区间会随总推力收缩。
         thrust_min = self.cfg.c_T * self.cfg.omega_min**2
         thrust_max = self.cfg.c_T * self.cfg.omega_max**2
-        T_c = np.clip(float(T_c), 2.0 * thrust_min, 2.0 * thrust_max)
+        diff_frac = float(
+            np.clip(getattr(self.cfg, "diff_thrust_max_fraction", 0.75), 0.0, 1.0)
+        )
+        max_diff = diff_frac * (thrust_max - thrust_min)
+        delta_T_pri = np.clip(delta_T, -max_diff, max_diff)
+        T_c = np.clip(
+            float(T_c),
+            2.0 * thrust_min + abs(delta_T_pri),
+            2.0 * thrust_max - abs(delta_T_pri),
+        )
         delta_lower = max(2.0 * thrust_min - T_c, T_c - 2.0 * thrust_max)
         delta_upper = min(T_c - 2.0 * thrust_min, 2.0 * thrust_max - T_c)
         delta_T = np.clip(delta_T, delta_lower, delta_upper)

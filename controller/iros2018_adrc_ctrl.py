@@ -129,9 +129,21 @@ class IROS2018ADRCController:
         rotor_thrust = np.clip(
             0.5 * np.array([thrust + differential, thrust - differential]), lower, upper
         )
+        lift_act = (
+            0.5
+            * max(float(rotor_thrust.sum()), 1.0)
+            * cfg.c_LT_delta
+            * np.cos(cfg.alpha_0 + cfg.alpha_T)
+        )
+        u_act = np.array([
+            (rotor_thrust[0] - rotor_thrust[1]) * cfg.l_Ty,
+            -cfg.l_dx * lift_act * (flaps[0] + flaps[1]),
+            cfg.l_dy * np.cos(cfg.alpha_0) * lift_act * (flaps[1] - flaps[0]),
+        ])
         info = dict(
             T_act=rotor_thrust,
             T_d_act=rotor_thrust.sum(),
+            u_act=u_act,
             motor_saturated=bool(np.any((rotor_thrust <= lower) | (rotor_thrust >= upper))),
             flap_saturated=bool(np.any(abs(flaps) >= cfg.delta_max)),
         )
@@ -166,15 +178,17 @@ class IROS2018ADRCController:
                                           cfg.iros2018_nlsef_alpha2, cfg.iros2018_nlsef_eps)
         )
         u = feedback - (self.z3 + F0) / self.b_vec
-        self.u_prev = u.copy()
         motors, flaps, info = self.allocate_controls(thrust, u)
+        u_act = info["u_act"]
+        self.u_prev = u_act.copy()
         moment = R_V_TO_B @ u
+        moment_act = R_V_TO_B @ u_act
         R_d = Rotation.from_euler("xyz", desired).as_matrix() @ R_V_TO_B.T
-        # The paper's mixer supplies commanded moments as the m_act diagnostic.
-        # Realized loads are calculated independently by the simulator plant.
+        # Feed back realized saturated mixer torque to the ESO (anti-windup).
+        # Realized aerodynamic loads are still computed independently by the plant.
         return motors, flaps, dict(
             R_d=R_d, T_d=thrust, omega_ref=np.zeros(3), omega_dot_c=self.J_inv @ moment,
-            m_d=moment, m_act=moment.copy(), alloc_info=info, euler_v=angles,
+            m_d=moment, m_act=moment_act, alloc_info=info, euler_v=angles,
             euler_v_des=desired, td_y1=self.y1.copy(), td_y2=self.y2.copy(),
             eso_z1=self.z1.copy(), eso_z2=self.z2.copy(), eso_z3=self.z3.copy(),
         )
