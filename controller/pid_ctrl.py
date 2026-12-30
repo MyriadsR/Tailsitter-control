@@ -37,6 +37,7 @@ class CascadedPIDController(HoverController):
         att_limit = self.cfg.pid_att_integral_limit
         self.pos_integral = np.clip(self.pos_integral, -pos_limit, pos_limit)
         self.att_integral = np.clip(self.att_integral, -att_limit, att_limit)
+        self._reset_outer_hold()
 
     def position_command(self, pos, vel, x_ref, v_ref, a_ref, dt):
         """根据 NED 位置 (m)、速度 (m/s) 及参考量计算本步加速度指令 (m/s²)，dt 单位为秒。"""
@@ -54,7 +55,7 @@ class CascadedPIDController(HoverController):
 
     def finish_step(self, u, info):
         """按加速度限幅及执行器饱和状态提交积分，返回诊断字典。"""
-        if np.max(abs(u - info["u_limited"])) < 1e-10:
+        if info.get("outer_updated", True) and np.max(abs(u - info["u_limited"])) < 1e-10:
             self.pos_integral = self.next_pos
         if not (info["motor_saturated"] or info["flap_saturated"]):
             self.att_integral = self.next_att

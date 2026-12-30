@@ -17,7 +17,15 @@ from controller.att_ctrl import FlatnessAttitudeController
 from controller.hover_common import attitude_error
 from controller.iros2018_adrc_ctrl import IROS2018ADRCController, R_V_TO_B, fal, wrap_angle
 from environment.aerodynamics import Aerodynamics
-from environment.hover_plant import WindPlant, default_wind_settings, wind_profile
+from environment.hover_plant import (
+    WindPlant,
+    default_wind_settings,
+    hardware_preset_settings,
+    resolve_plant_actuator_params,
+    resolve_plant_hardware_params,
+    resolve_plant_inertia_and_mass,
+    wind_profile,
+)
 from environment.wind import (
     CompositeWind,
     ConstantWind,
@@ -26,7 +34,7 @@ from environment.wind import (
     SinusoidalWind,
     TimeWindowWind,
 )
-from main_sim import _hover_trim_flap_deflection, main, zxy_euler_from_quaternion
+from main_sim import _advance_actuators, _hover_trim_flap_deflection, main, zxy_euler_from_quaternion
 from utils.filters import SecondOrderButterworthFilter
 
 
@@ -959,6 +967,378 @@ class FlightTests(unittest.TestCase):
                             )
                             self.assertLess(error[-125:].max(), 0.12)
                             self.assertLess(np.linalg.norm(data["velocity"][-1]), 0.1)
+
+
+class ModelMismatchTests(unittest.TestCase):
+    """验证模型失配参数校验、隔离、回程间隙、传输延迟与 LESO 平衡跟踪。"""
+
+    def test_plant_mismatch_validation_and_stripping(self):
+        """非法 plant_* 参数应触发 ValueError，且控制端不保留任何 plant_* 属性。"""
+        base = TailsitterConfig()
+        a = base.alpha_0
+        alpha_to_body = np.array(
+            [[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]]
+        )
+        for attr, bad_values in (
+            ("plant_mass_scale", (0.0, -1.0, True, np.nan)),
+            ("plant_inertia_scale", ([1.0, 0.0, 1.0], [1.0, 2.0], True, -0.5)),
+            (
+                "plant_inertia_matrix",
+                (
+                    np.array([[0.02, 0.001, 0.0], [0.0, 0.01, 0.0], [0.0, 0.0, 0.03]]),
+                    np.diag([0.02, -0.01, 0.03]),
+                    np.eye(2),
+                ),
+            ),
+        ):
+            for val in bad_values:
+                cfg = deepcopy(base)
+                setattr(cfg, attr, val)
+                with self.subTest(attr=attr, val=val):
+                    with self.assertRaises(ValueError):
+                        resolve_plant_inertia_and_mass(base, cfg)
+
+        for attr, bad_values in (
+            ("plant_flap_hysteresis_rad", (-0.01, [0.01, -0.01])),
+            ("plant_servo_rate_max", (0.0, -1.0, False, [5.0, 0.0])),
+            ("plant_actuator_delay_steps", (-1, 1.5, True)),
+            ("plant_flap_bias_rad", ([0.1, 0.2, 0.3], np.nan)),
+        ):
+            for val in bad_values:
+                cfg = deepcopy(base)
+                setattr(cfg, attr, val)
+                with self.subTest(attr=attr, val=val):
+                    with self.assertRaises(ValueError):
+                        resolve_plant_actuator_params(base, cfg)
+
+        for attr, bad_values in (
+            ("plant_c_T_scale", ([1.0, 0.0], [1.0, 1.0, 1.0], True)),
+            ("plant_c_DT", (-0.01, 1.0, np.nan)),
+            ("plant_c_LT_scale", (0.0, -0.5)),
+            ("plant_c_LV_scale", (0.0, False)),
+            ("plant_c_mu_T", (np.inf,)),
+        ):
+            for val in bad_values:
+                cfg = deepcopy(base)
+                setattr(cfg, attr, val)
+                with self.subTest(attr=attr, val=val):
+                    with self.assertRaises(ValueError):
+                        WindPlant(base, cfg, wind_profile("none"), alpha_to_body)
+
+        seen_attrs = []
+        orig_cls = CascadedADRCController
+
+        def spy_ctrl(cfg):
+            seen_attrs.append([k for k in vars(cfg) if k.startswith("plant_")])
+            return orig_cls(cfg)
+
+        cfg = TailsitterConfig()
+        cfg.control_rate_hz = 125
+        cfg.plant_mass_scale = 1.1
+        cfg.plant_inertia_scale = [0.9, 1.1, 1.0]
+        cfg.plant_c_T_scale = [0.95, 0.92]
+        cfg.plant_flap_bias_rad = np.deg2rad([1.0, -1.0])
+        cfg.plant_flap_hysteresis_rad = np.deg2rad([0.5, 0.5])
+        cfg.plant_actuator_delay_steps = 1
+        with TemporaryDirectory() as folder, patch(
+            "main_sim.CascadedADRCController", side_effect=spy_ctrl
+        ):
+            res = main(
+                "hover",
+                controller="adrc",
+                wind="none",
+                config=cfg,
+                duration=0.05,
+                log_path=Path(folder) / "strip.npz",
+                show_plot=False,
+            )
+        self.assertTrue(res["finite"])
+        self.assertEqual(seen_attrs, [[]])
+
+    def test_hysteresis_bias_and_asymmetric_thrust_loads(self):
+        """验证舵面回程间隙、零位偏置及非对称推力仅作用于 actual 气动载荷。"""
+        cfg = TailsitterConfig()
+        settings = TailsitterConfig()
+        settings.plant_c_T_scale = [0.81, 1.21]
+        settings.plant_flap_bias_rad = np.array([0.02, -0.03])
+        settings.plant_flap_hysteresis_rad = np.array([0.04, 0.02])
+        a = cfg.alpha_0
+        alpha_to_body = np.array(
+            [[np.cos(a), 0, -np.sin(a)], [0, 1, 0], [np.sin(a), 0, np.cos(a)]]
+        )
+        rot = Rotation.from_euler("y", 90, degrees=True)
+        R = rot.as_matrix()
+        state = np.r_[np.zeros(6), np.roll(rot.as_quat(), 1), np.zeros(3)]
+        motors = np.array([1200.0, 1100.0])
+        plant = WindPlant(cfg, settings, wind_profile("none"), alpha_to_body)
+        expected_rotors = motors * np.array([0.9, 1.1])
+
+        sweep = [
+            (np.array([0.00, 0.00]), np.array([0.00, 0.00])),
+            (np.array([0.05, -0.04]), np.array([0.03, -0.03])),
+            (np.array([0.03, -0.025]), np.array([0.03, -0.03])),
+            (np.array([0.00, 0.00]), np.array([0.02, -0.01])),
+        ]
+        for flaps_cmd, expected_hinge in sweep:
+            force, moment, _side, extra, diag = plant.loads(
+                0.0, state, R, motors, flaps_cmd
+            )
+            eff_flaps = expected_hinge + settings.plant_flap_bias_rad
+            exp_f, exp_m, _ = plant.actual.compute_forces_and_moments(
+                np.zeros(3), *expected_rotors, *eff_flaps
+            )
+            _, nom_m, _ = plant.nominal.compute_forces_and_moments(
+                np.zeros(3), *motors, *flaps_cmd
+            )
+            np.testing.assert_allclose(force, exp_f, atol=1e-12)
+            np.testing.assert_allclose(moment, exp_m, atol=1e-12)
+            np.testing.assert_allclose(diag["m_wind_ext_b"], exp_m + extra - nom_m, atol=1e-12)
+
+    def test_pure_actuator_delay_isolated_from_indi_estimator(self):
+        """纯传输延迟应仅延迟物理被控对象指令，不延迟 INDI 名义执行器估计器。"""
+        from trajectory.test import HoverStepTrajectory
+
+        cfg = TailsitterConfig()
+        cfg.control_rate_hz = 125
+        cfg.indi_use_actuator_model = True
+        cfg.plant_actuator_delay_steps = 3
+        calls = []
+
+        def spy_advance(rotors, flaps, omega_cmd, delta_cmd, gains, dt, c, servo_rate_max=None):
+            calls.append((omega_cmd.copy(), delta_cmd.copy(), servo_rate_max))
+            return _advance_actuators(
+                rotors, flaps, omega_cmd, delta_cmd, gains, dt, c, servo_rate_max=servo_rate_max
+            )
+
+        with TemporaryDirectory() as folder, patch(
+            "main_sim._advance_actuators", side_effect=spy_advance
+        ), patch(
+            "main_sim.HoverStepTrajectory",
+            lambda: HoverStepTrajectory(step=(1.0, 0.0, 0.0), step_time=0.016),
+        ):
+            res = main(
+                "hover-step",
+                controller="indi",
+                wind="none",
+                config=cfg,
+                duration=0.08,
+                log_path=Path(folder) / "delay.npz",
+                show_plot=False,
+            )
+        self.assertTrue(res["finite"])
+        # 每步调用两次：先物理被控对象，后 INDI 名义估计器。
+        plant_cmds = calls[0::2]
+        est_cmds = calls[1::2]
+        self.assertGreaterEqual(len(plant_cmds), 8)
+        init_omega, init_delta = plant_cmds[0][0], plant_cmds[0][1]
+        for k in range(3):
+            np.testing.assert_allclose(plant_cmds[k][0], init_omega, atol=1e-12)
+            np.testing.assert_allclose(plant_cmds[k][1], init_delta, atol=1e-12)
+        for k in range(3, len(plant_cmds)):
+            np.testing.assert_allclose(plant_cmds[k][0], est_cmds[k - 3][0], atol=1e-12)
+            np.testing.assert_allclose(plant_cmds[k][1], est_cmds[k - 3][1], atol=1e-12)
+        # 阶跃发生于 k=2：估计器立即响应新舵偏，物理被控对象延迟 3 步才收到。
+        self.assertGreater(np.linalg.norm(est_cmds[2][1] - init_delta), 1e-3)
+        np.testing.assert_allclose(plant_cmds[2][1], init_delta, atol=1e-12)
+        np.testing.assert_allclose(plant_cmds[4][1], init_delta, atol=1e-12)
+        np.testing.assert_allclose(plant_cmds[5][1], est_cmds[2][1], atol=1e-12)
+
+    def test_calm_mismatch_adrc_leso_equilibrium(self):
+        """静风复合静态失配下，ADRC LESO 应收敛到含惯量失配的真实总扰动。"""
+        cfg = TailsitterConfig()
+        cfg.control_rate_hz = 125
+        cfg.plant_mass_scale = 1.15
+        cfg.plant_inertia_scale = [0.75, 1.30, 0.85]
+        cfg.plant_c_T_scale = [0.90, 0.86]
+        cfg.plant_c_mu_T = 0.006
+        cfg.plant_flap_bias_rad = np.deg2rad([1.2, -1.6])
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "calm_mismatch.npz"
+            res = main(
+                "hover",
+                controller="adrc",
+                wind="none",
+                config=cfg,
+                duration=10.0,
+                log_path=path,
+                show_plot=False,
+            )
+            self.assertTrue(res["finite"])
+            with np.load(path) as log:
+                tail = log["time"] >= 9.0
+                pos_err = np.linalg.norm(
+                    log["position"][tail] - log["position_ref"][tail], axis=1
+                )
+                d_acc_err = np.linalg.norm(
+                    log["d_acc_est"][-1] - log["d_acc_true"][-1]
+                )
+                d_mom_err = np.linalg.norm(
+                    log["d_moment_est"][-1] - log["d_moment_true"][-1]
+                )
+                self.assertLess(pos_err.max(), 0.002)
+                self.assertLess(d_acc_err, 1e-3)
+                self.assertLess(d_mom_err, 1e-3)
+
+
+class HardwareLimitsTests(unittest.TestCase):
+    """验证实机硬件约束参数校验、50 Hz 舵机锁存、混合 INDI 及多速率外环分频。"""
+
+    def test_hardware_params_validation_and_preset(self):
+        """非法硬件约束与多速率参数应抛 ValueError；预设配置应向控制器剥离 plant_*。"""
+        base = TailsitterConfig()
+        for attr, bad_values in (
+            ("plant_omega_min", (-1.0, False, np.nan)),
+            ("plant_omega_max", (0.0, -10.0, True)),
+            ("plant_dshot_steps", (1, 0, 2000.5, True)),
+            ("plant_servo_pwm_hz", (0.0, -50.0, False)),
+            ("plant_motor_delay_s", (-0.001, np.inf)),
+            ("plant_erpm_round_robin_channels", (0, -2, 1.5, True)),
+            ("plant_erpm_noise_std", (-1.0, np.nan)),
+        ):
+            for val in bad_values:
+                cfg = deepcopy(base)
+                setattr(cfg, attr, val)
+                with self.subTest(attr=attr, val=val):
+                    with self.assertRaises(ValueError):
+                        resolve_plant_hardware_params(base, cfg)
+        cfg_bad_range = deepcopy(base)
+        cfg_bad_range.plant_omega_min = 1200.0
+        cfg_bad_range.plant_omega_max = 1200.0
+        with self.assertRaises(ValueError):
+            resolve_plant_hardware_params(base, cfg_bad_range)
+
+        from controller.hover_common import validate_outer_divider
+
+        for bad_div in (0, -1, 2.5, True):
+            cfg = deepcopy(base)
+            cfg.outer_loop_divider = bad_div
+            with self.assertRaises(ValueError):
+                validate_outer_divider(cfg)
+
+        cfg_bad_flag = deepcopy(base)
+        cfg_bad_flag.indi_use_flap_model = 1
+        with TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError):
+                main(
+                    "hover",
+                    controller="indi",
+                    config=cfg_bad_flag,
+                    duration=0.02,
+                    log_path=Path(folder) / "bad.npz",
+                    show_plot=False,
+                )
+
+        seen_attrs = []
+        orig_cls = CascadedADRCController
+
+        def spy_ctrl(cfg):
+            seen_attrs.append([k for k in vars(cfg) if k.startswith("plant_")])
+            return orig_cls(cfg)
+
+        preset = hardware_preset_settings("composite")
+        preset.control_rate_hz = 250.0
+        with TemporaryDirectory() as folder, patch(
+            "main_sim.CascadedADRCController", side_effect=spy_ctrl
+        ):
+            res = main(
+                "hover",
+                controller="adrc",
+                wind="composite",
+                config=preset,
+                duration=0.04,
+                log_path=Path(folder) / "preset.npz",
+                show_plot=False,
+            )
+        self.assertTrue(res["finite"])
+        self.assertEqual(seen_attrs, [[]])
+
+    def test_servo_50hz_pwm_latch_and_dshot_bounds(self):
+        """500 Hz 控制下，50 Hz PWM 舵机指令应在 20 ms 帧内保持锁存，电机不越界。"""
+        from trajectory.test import HoverStepTrajectory
+
+        cfg = TailsitterConfig()
+        cfg.control_rate_hz = 500.0
+        cfg.plant_servo_pwm_hz = 50.0
+        cfg.plant_servo_delay_s = 0.0
+        cfg.plant_omega_min = 236.0
+        cfg.plant_omega_max = 1685.0
+        captured_delta_cmds = []
+
+        def spy_advance(
+            rotors, flaps, omega_cmd, delta_cmd, gains, dt, c,
+            servo_rate_max=None, omega_min=None, omega_max=None,
+        ):
+            captured_delta_cmds.append(delta_cmd.copy())
+            return _advance_actuators(
+                rotors, flaps, omega_cmd, delta_cmd, gains, dt, c,
+                servo_rate_max=servo_rate_max, omega_min=omega_min, omega_max=omega_max,
+            )
+
+        with TemporaryDirectory() as folder, patch(
+            "main_sim._advance_actuators", side_effect=spy_advance
+        ), patch(
+            "main_sim.HoverStepTrajectory",
+            lambda: HoverStepTrajectory(step=(1.0, 0.0, 0.0), step_time=0.004),
+        ):
+            path = Path(folder) / "pwm50.npz"
+            res = main(
+                "hover-step",
+                controller="adrc",
+                wind="none",
+                config=cfg,
+                duration=0.06,
+                log_path=path,
+                show_plot=False,
+            )
+            self.assertTrue(res["finite"])
+            init_delta = captured_delta_cmds[0]
+            # 500 Hz 下 k=0..9 对应 t=0.000..0.018 s（同一 50 Hz 帧），k=10 对应 t=0.020 s 刷新帧。
+            for k in range(10):
+                np.testing.assert_allclose(captured_delta_cmds[k], init_delta, atol=1e-12)
+            self.assertGreater(np.linalg.norm(captured_delta_cmds[10] - init_delta), 1e-3)
+            with np.load(path) as log:
+                self.assertTrue(np.all(log["rotor_speed"] >= 236.0 - 1e-9))
+                self.assertTrue(np.all(log["rotor_speed"] <= 1685.0 + 1e-9))
+
+    def test_indi_hw_flap_model_and_erpm_round_robin(self):
+        """无舵机反馈时，INDI 仅用名义舵角模型+轮询 eRPM 应在实机复合风下稳定悬停。"""
+        cfg = hardware_preset_settings("composite", voltage_sag=False, erpm_round_robin=4)
+        cfg.control_rate_hz = 400.0
+        cfg.indi_use_flap_model = True
+        cfg.indi_use_actuator_model = False
+        with TemporaryDirectory() as folder:
+            res = main(
+                "hover",
+                controller="indi",
+                wind="composite",
+                config=cfg,
+                duration=4.0,
+                seed=42,
+                log_path=Path(folder) / "indi_hw.npz",
+                show_plot=False,
+            )
+        self.assertTrue(res["finite"])
+        self.assertLess(res["rms_position_error"], 0.30)
+
+    def test_outer_loop_divider_multirate_hover(self):
+        """250 Hz 内环 / 50 Hz 外环 (divider=5) 多速率悬停抗阵风应稳定收敛。"""
+        for ctrl in ("adrc", "iros2018", "pid", "indi"):
+            cfg = TailsitterConfig()
+            cfg.control_rate_hz = 250.0
+            cfg.outer_loop_divider = 5
+            with self.subTest(controller=ctrl), TemporaryDirectory() as folder:
+                res = main(
+                    "hover",
+                    controller=ctrl,
+                    wind="gust_1cos",
+                    config=cfg,
+                    duration=8.0,
+                    seed=42,
+                    log_path=Path(folder) / f"mr_{ctrl}.npz",
+                    show_plot=False,
+                )
+                self.assertTrue(res["finite"])
+                self.assertLess(res["rms_position_error"], 0.35)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ class CascadedADRCController(HoverController):
         self.rotation = np.array(list(map(vector, (omega0, init_d_m))))
         self.u_act = np.zeros(3)
         self.m_act = np.zeros(3)
+        self._reset_outer_hold()
 
     def _velocity_dynamics(self, state, vel):
         """由速度残差和已分配推力对应的加速度计算二阶观测器导数。"""

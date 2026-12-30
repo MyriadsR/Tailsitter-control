@@ -48,6 +48,8 @@ class TailsitterConfig:
         self.control_rate_hz = 500.0
         self.indi_lpf_cutoff_hz = 11.0
         self.indi_use_actuator_model = False  # 用名义执行器模型代替转速和舵角测量
+        self.indi_use_flap_model = False  # 3 线 PWM 舵机无角度反馈时，INDI 仅用名义模型估计舵角、电机仍用 eRPM
+        self.outer_loop_divider = 1  # 外环位置/速度相对内环控制周期的分频比 (>=1 正整数)
         self.flap_hpf_cutoff_hz = 1.0
         # 接近满推力时为偏航差动推力保留单电机推力范围的比例上限
         self.diff_thrust_max_fraction = 0.75
@@ -165,6 +167,30 @@ class TailsitterConfig:
         self.plant_flap_effectiveness_scale = 1.0
         self.plant_motor_time_constant = None  # 带载电机时间常数 (s)
         self.plant_servo_time_constant = None  # 带载舵机时间常数 (s)
+        self.plant_mass_scale = 1.0  # 质量倍率（相对名义值）
+        self.plant_inertia_scale = 1.0  # 惯量倍率（标量或 3 轴对角缩放因子）
+        self.plant_inertia_matrix = None  # 可选 3x3 真实惯量矩阵，覆盖 plant_inertia_scale
+        self.plant_c_T_scale = 1.0  # 推力系数倍率（标量或双电机 [left, right]）
+        self.plant_c_LT_scale = 1.0  # 滑流升力系数倍率
+        self.plant_c_LV_scale = 1.0  # 自由流升力系数倍率
+        self.plant_c_DT = None  # 真实滑流阻力系数覆盖
+        self.plant_c_mu_T = None  # 真实推力俯仰力矩系数覆盖
+        self.plant_flap_bias_rad = np.zeros(2)  # 左右舵零位安装偏置 (rad)
+        self.plant_flap_hysteresis_rad = np.zeros(2)  # 左右舵机械回程间隙全宽 (rad)
+        self.plant_servo_rate_max = None  # 真实舵机最大角速率覆盖 (rad/s)
+        self.plant_actuator_delay_steps = 0  # 执行器纯传输延迟步数 (>=0 整数)
+        self.plant_min_physics_rate_hz = None  # 物理积分与硬件时序最小采样率 (Hz)
+        self.plant_sync_noise_clock_hz = None  # 跨频率对比时固定物理噪声预采样时钟 (Hz)
+        self.plant_omega_min = None  # 实机解锁怠速下限覆盖 (rad/s)
+        self.plant_omega_max = None  # 实机带载最大转速覆盖 (rad/s)
+        self.plant_dshot_steps = None  # DShot 油门量化级数 (如 2000)
+        self.plant_dshot_rate_hz = None  # DShot 帧刷新上限 (Hz)
+        self.plant_motor_delay_s = 0.0  # 电调+电机换相纯延迟 (s)
+        self.plant_servo_pwm_hz = None  # 舵机 PWM 帧刷新率 (Hz, 如 50.0)
+        self.plant_servo_pwm_step_rad = 0.0  # 舵机 PWM 脉宽量化步长 (rad)
+        self.plant_servo_delay_s = 0.0  # 舵机 PWM 脉宽传输/解码延迟 (s)
+        self.plant_erpm_round_robin_channels = 1  # 双向 DShot eRPM 通道轮询分频数 (>=1 正整数)
+        self.plant_erpm_noise_std = 0.0  # 双向 DShot eRPM 测量噪声标准差 (rad/s)
         self.sensor_pos_noise_std = 0.0  # m
         self.sensor_vel_noise_std = 0.0  # m/s
         self.sensor_acc_noise_std = 0.0  # m/s²，NED 系线加速度

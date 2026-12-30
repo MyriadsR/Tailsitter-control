@@ -3,7 +3,7 @@
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from controller.hover_common import vector
+from controller.hover_common import validate_outer_divider, vector
 
 
 # Columns are the paper's belly, right wing and tail axes in simulator body axes.
@@ -46,6 +46,7 @@ class IROS2018ADRCController:
         self.coupling = np.array([iy - iz, iz - ix, ix - iy]) * self.b_vec
         self.weight = np.array([0., 0., config.mass * config.g])
         self.max_slope = np.tan(np.deg2rad(config.tilt_max_deg))
+        self.outer_divider = validate_outer_divider(config)
         self.reset(None, None, None)
 
     def reset(self, pos0, vel0, omega0, init_d_acc=(0, 0, 0), init_d_m=(0, 0, 0)):
@@ -61,6 +62,9 @@ class IROS2018ADRCController:
         self.z3 = self._init_z3.copy()
         self.u_prev = -d_m_v
         self.initialized = False
+        self._outer_tick = 0
+        self._desired_hold = None
+        self._thrust_hold = 0.0
 
     def position_command(self, pos, vel, x_ref, psi_ref, R_v, dt):
         """Velocity PI outputs force in N. Project onto the current tail axis."""
@@ -166,9 +170,21 @@ class IROS2018ADRCController:
             self.y2 = np.zeros(3)
             self.initialized = True
 
-        desired, thrust = self.position_command(
-            vector(pos), vector(vel), vector(x_ref), psi_ref, R_v, dt
-        )
+        if self.outer_divider == 1:
+            desired, thrust = self.position_command(
+                vector(pos), vector(vel), vector(x_ref), psi_ref, R_v, dt
+            )
+        else:
+            if self._outer_tick % self.outer_divider == 0 or self._desired_hold is None:
+                dt_outer = dt if self._outer_tick == 0 else self.outer_divider * dt
+                desired, thrust = self.position_command(
+                    vector(pos), vector(vel), vector(x_ref), psi_ref, R_v, dt_outer
+                )
+                self._desired_hold = desired
+                self._thrust_hold = thrust
+            else:
+                desired, thrust = self._desired_hold, self._thrust_hold
+            self._outer_tick += 1
         F0 = self.update_eso(angles, dt)
         self.update_td(desired, dt)
         feedback = (
